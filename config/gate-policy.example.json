@@ -1,0 +1,20 @@
+{
+  "severity": {
+    "hygiene": "low"
+  },
+  "denyPackages": [
+    "event-stream",
+    "ua-parser-js"
+  ],
+  "gate": {
+    "minScore": 80,
+    "maxHigh": 0,
+    "blockNewHigh": true,
+    "failOn": "high",
+    "excludePaths": [
+      "eval/**",
+      "src/entry/demo.mjs",
+      "test/**"
+    ]
+  }
+}

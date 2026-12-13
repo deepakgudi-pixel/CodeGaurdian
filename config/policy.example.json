@@ -1,0 +1,4 @@
+{
+  "severity": { "network": "high", "error_handling": "high" },
+  "denyPackages": ["example-unapproved-library"]
+}

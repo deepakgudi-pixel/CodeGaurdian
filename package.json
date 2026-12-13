@@ -1,0 +1,44 @@
+{
+  "name": "code-guardian",
+  "version": "1.0.0",
+  "description": "Local-first, MCP-powered defensive code review console with Tree-sitter AST checks, Git forensics, GitHub App/Device Flow onboarding, and privacy-preserving hosted telemetry.",
+  "scripts": {
+    "start": "node src/entry/portal.mjs",
+    "demo": "node src/entry/demo.mjs",
+    "watch": "node src/entry/app.mjs",
+    "hosted": "node src/entry/hosted.mjs",
+    "webhook-proxy": "node src/entry/webhook-proxy.mjs",
+    "ci:gate": "node src/entry/ci.mjs",
+    "benchmark": "node eval/benchmark.mjs",
+    "benchmark:scale": "node eval/benchmark.mjs --files 100000",
+    "security:audit": "node src/analysis/self-audit.mjs",
+    "check": "find src eval test extensions \\( -name '*.mjs' -o -name '*.js' \\) -exec sh -c 'for file do node --check \"$file\" || exit 1; done' check {} +",
+    "test": "node --test test/verify.test.mjs",
+    "accuracy": "node eval/accuracy.mjs",
+    "accuracy:synthetic": "node eval/accuracy.mjs --synthetic",
+    "accuracy:external": "node eval/accuracy.mjs --external",
+    "accuracy:mozilla": "node eval/accuracy.mjs --mozilla",
+    "advisories:update": "node src/analysis/update-advisories.mjs"
+  },
+  "keywords": [
+    "mcp",
+    "code-review",
+    "static-analysis",
+    "tree-sitter",
+    "github-app",
+    "security"
+  ],
+  "license": "ISC",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@renovatebot/pep440": "^5.0.1",
+    "semver": "^7.8.6",
+    "tree-sitter-wasms": "^0.1.13",
+    "web-tree-sitter": "^0.20.8",
+    "yauzl": "^3.4.0",
+    "zod": "^4.6.7"
+  },
+  "engines": {
+    "node": ">=22.16.0"
+  }
+}

@@ -1,0 +1,36 @@
+name: Code Guardian
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out trusted engine from default branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: engine
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --ignore-scripts
+        working-directory: engine/.code-guardian
+      - name: Refresh public npm advisory index
+        if: vars.GUARDIAN_UPDATE_ADVISORIES == '1'
+        run: npm run advisories:update
+        working-directory: engine/.code-guardian
+      - name: Check out event source as data
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          path: subject
+          persist-credentials: false
+      - name: Review changes and affected imports
+        run: node engine/.code-guardian/src/entry/app.mjs subject --github
+        env:
+          GUARDIAN_POLICY: ${{ vars.GUARDIAN_USE_POLICY == '1' && 'engine/.code-guardian/policy.json' || '' }}
+          GUARDIAN_REPORT_URL: ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && vars.GUARDIAN_REPORT_URL || '' }}
+          GUARDIAN_PUBLISH_TOKEN: ${{ secrets.GUARDIAN_PUBLISH_TOKEN }}

@@ -1,0 +1,48 @@
+name: Code Guardian Security Gate
+
+on:
+  pull_request:
+  push:
+    branches: [main, master]
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  guardian-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run Code Guardian CI merge gate
+        id: guardian
+        run: |
+          node src/entry/ci.mjs . \
+            --policy config/gate-policy.example.json \
+            --sarif guardian-results.sarif \
+            --markdown guardian-summary.md
+        continue-on-error: false
+
+      - name: Run Code Guardian self-security audit
+        run: npm run security:audit
+
+      - name: Publish Step Summary
+        if: always() && hashFiles('guardian-summary.md') != ''
+        run: cat guardian-summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload SARIF results
+        if: always() && hashFiles('guardian-results.sarif') != ''
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: guardian-results.sarif
+          category: code-guardian

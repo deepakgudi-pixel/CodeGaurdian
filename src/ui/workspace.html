@@ -1,0 +1,314 @@
+<style>
+#insights{margin-top:16px;background:var(--surface);border:1px solid var(--border);border-radius:16px;overflow:hidden;overflow-wrap:anywhere}
+#insights .bar,.triage{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+#insights .metrics{display:grid;grid-template-columns:1.1fr 1fr 1.25fr 1fr;align-items:center;padding:22px;gap:20px}
+#insights .metrics>div{min-width:0}
+#insights .caption{display:block;font:11px var(--font-mono);color:var(--text-muted);margin-bottom:7px;text-transform:uppercase;letter-spacing:.045em}
+#insights .big{font-size:25px;line-height:1.3;font-weight:680;letter-spacing:-.04em}
+#insights .sub,.triage small{color:var(--text-muted);font-size:12px;line-height:1.6}
+#insights .dial{width:72px;height:72px;display:grid;place-items:center;border-radius:100%;background:radial-gradient(closest-side,var(--surface) 84%,transparent 86%),conic-gradient(var(--ink) var(--score),var(--border) 0);font-size:24px;font-weight:700}
+#insights .tabs{border-top:1px solid var(--border);padding:9px 14px;gap:6px;background:var(--surface-3)}
+#insights .tabs button{border:1px solid transparent;background:transparent;color:var(--text-muted);font-size:13px;padding:7px 11px}
+#insights .tabs button[aria-expanded=true]{background:var(--accent-dim);color:var(--accent);border-color:var(--accent-border)}
+#insights .tabs button:hover{color:var(--text)}
+#work-panel{border-top:1px solid var(--border);padding:20px}
+#work-panel h3{font-size:16px;margin:0}
+#work-panel p{margin:5px 0 10px;color:var(--text-soft);font-size:14px}
+#work-panel .row{border-top:1px solid var(--border);padding:14px 0}
+#work-panel .rows{max-height:440px;overflow:auto;margin-top:12px;padding-right:6px}
+#work-panel code{font-size:12px;color:var(--low)}
+#insights svg{width:100%;display:block;max-height:150px}
+#insights .chart{width:100%;max-height:54px}
+#insights .split{justify-content:space-between}
+#insights .map{display:grid;grid-template-columns:1fr 48px 1fr 48px 1fr;align-items:center;padding:20px 10px;margin:14px 0;background:radial-gradient(var(--border) .7px,transparent 1px) 0 0 / 14px 14px,var(--surface-3);border-radius:12px;min-height:175px}
+#insights .map>div{min-width:0;text-align:center}
+#insights .map .nodes{max-height:300px;overflow:auto}
+#insights .map button{width:100%;margin:4px 0;font:12px var(--font-mono);background:var(--surface-2)}
+#insights .map .center{border:1px solid var(--accent-border);background:#1a2b24;padding:14px 8px;border-radius:10px;color:var(--accent);font:600 13px var(--font-mono)}
+#insights .arrow{font-size:28px;text-align:center;color:var(--accent)}
+#insights .answer{white-space:pre-wrap;line-height:1.65}
+#work-message:not(:empty){display:block;padding:10px 20px;color:var(--medium);border-top:1px solid var(--border)}
+#insights input[type=checkbox]{min-height:16px;width:16px;height:16px;accent-color:var(--accent);margin:2px}
+.triage{margin-top:9px}
+.triage select{min-height:30px;padding:4px 8px}
+.collab-box{margin-top:8px;padding:10px 12px;border-radius:10px;background:var(--surface-2);border:1px solid var(--border)}
+.collab-box input{min-height:30px;padding:4px 8px;font-size:12px}
+.collab-note{padding:6px 0;border-top:1px solid var(--border);font-size:12px}
+.collab-note:first-child{border-top:0}
+.audit-badge{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;font:600 12px var(--font-mono);border:1px solid var(--accent-border);background:var(--accent-dim);color:var(--accent)}
+.audit-badge.is-broken{border-color:var(--high);background:rgba(255,95,95,.12);color:var(--high)}
+@media(max-width:870px){#insights .metrics{grid-template-columns:1fr 1fr;padding:15px;gap:14px}#insights .dial{width:55px;height:55px;font-size:19px}#insights .big{font-size:20px}}
+@media(max-width:620px){#insights .map{grid-template-columns:1fr}#insights .arrow{transform:rotate(90deg)}#work-panel{padding:12px}#insights .tabs button{padding:6px}#insights .caption{font-size:10px}}
+</style>
+<section id="insights" hidden aria-label="Repository health">
+  <div class="metrics" id="metrics"></div>
+  <div class="bar tabs" id="work-tabs" aria-label="Review tools"></div>
+  <div id="work-message" role="status"></div>
+  <div id="work-panel" hidden></div>
+</section>
+<script>
+(()=>{
+  let tab='', filter='All', focus='', planId='', depth='beginner', response='', busy=false, lastHealth;
+  const chosen=new Map();
+  const btn=(label,fn,cls='btn-secondary')=>{
+    const b=el('button',label,cls);b.type='button';b.onclick=fn;return b
+  };
+  function pick(label,options,value,onchange){
+    const s=el('select');s.setAttribute('aria-label',label);
+    for(const [id,name] of options)s.add(new Option(name,id));
+    s.value=value;s.onchange=()=>onchange(s.value);return s;
+  }
+  function bar(...children){
+    const n=el('div','','bar');n.append(...children);return n;
+  }
+  const sub=text=>el('div',text,'sub');
+  const cap=text=>el('span',text,'caption');
+  const level=()=>pick('Explanation depth',[['beginner','Beginner'],['advanced','Experienced']],depth,v=>{depth=v;response='';draw()});
+  const states=[['open','Open'],['accepted','Accepted risk'],['false-positive','False positive'],['resolved','Resolved · verify']];
+  const getActor=()=>{try{return localStorage.getItem('guardianActor')||'reviewer'}catch{return 'reviewer'}};
+  const setActor=v=>{try{if(v&&v.trim())localStorage.setItem('guardianActor',v.trim())}catch{}};
+  async function action(action,data={}){
+    if(busy)return;
+    busy=true;
+    const message=$('work-message');
+    message.textContent=['plan','explain'].includes(action)?'Preparing a response with '+state.provider+'…':'Updating review…';
+    try{
+      const res=await fetch('/workspace',{method:'POST',headers:{'x-guardian-token':approvalToken,'Content-Type':'application/json'},
+        body:JSON.stringify({run:state.health.run,action,level:depth,actor:getActor(),...data})});
+      const result=await res.json();
+      if(!res.ok)throw Error(result.error||result);
+      if(action==='plan'){chosen.clear();planId='';tab='Fix plans'}
+      if(action==='explain')response=result.answer;
+      message.textContent=['apply','revert'].includes(action)?'File updated. Automatic rescan requested.':'';
+      await refresh();
+    }catch(e){message.textContent=e.message}
+    finally{busy=false;draw()}
+  }
+  window.guardianTriage=f=>{
+    const label=f.status==='resolved'?'Still detected · awaiting verification':f.priority;
+    const metaText=(f.fresh?'New':'Existing')+' · −'+f.points+' pts'+(f.assignee?' · Owner: '+f.assignee:'')+(f.comments?.length?' · '+f.comments.length+' notes':'');
+    const row=bar(el('span',label,'mini-pill '+f.severity),sub(metaText));
+    row.classList.add('triage');
+    if(state.local)row.append(pick('Status for '+f.file+' line '+f.line,states,f.status,v=>action('mark',{uid:f.uid,status:v})));
+    return row;
+  };
+  function chart(history,small){
+    const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+    svg.setAttribute('viewBox','0 0 440 110');svg.setAttribute('preserveAspectRatio','none');
+    svg.setAttribute('role','img');svg.setAttribute('aria-label','Security score history, oldest to latest');
+    if(small)svg.classList.add('chart');
+    function shape(tag,attrs){
+      const node=document.createElementNS(svg.namespaceURI,tag);
+      for(const [k,v] of Object.entries(attrs))node.setAttribute(k,v);
+      svg.append(node);return node
+    }
+    for(const y of [5,55,105])shape('path',{d:'M5 '+y+' H435',stroke:'var(--border)','stroke-dasharray':'4 5'});
+    let prev;
+    history.forEach((p,i)=>{
+      if(p.score===null){prev=null;return}
+      const x=history.length===1?220:5+430*i/(history.length-1),y=105-p.score;
+      if(prev)shape('line',{x1:prev.x,y1:prev.y,x2:x,y2:y,stroke:'var(--accent)','stroke-width':3});
+      const dot=shape('circle',{cx:x,cy:y,r:history.length>30?2.5:4,fill:'var(--accent)'});
+      const title=document.createElementNS(svg.namespaceURI,'title');
+      title.textContent='#'+p.run+' · '+p.score+'/100 · '+new Date(p.time).toLocaleString();dot.append(title);
+      prev={x,y};
+    });
+    return svg;
+  }
+  function metric(title,value,caption,cls=''){
+    const box=el('div');box.append(cap(title),el('div',value,'big '+cls),sub(caption));return box
+  }
+  function metrics(h){
+    const ring=el('div',h.score??'—','dial');
+    ring.style.setProperty('--score',(h.score??0)+'%');
+    ring.style.setProperty('--ink',h.high?'var(--high)':h.medium?'var(--medium)':'var(--accent)');
+    const meta=verdictMeta[h.verdict];
+    const trend=el('div');trend.append(cap('Risk history'),chart(h.history,true));
+    const baseline=h.baseline;
+    $('metrics').replaceChildren(bar(ring,metric('Security score',h.score==null?'Pending':'/ 100',h.incomplete?h.incomplete+' incomplete':'Latest review')),
+      metric('Repository health',meta.label,h.high+' high · '+h.medium+' medium · '+h.low+' low',meta.cls),
+      trend,metric(baseline?'Since scan #'+baseline.run:'No baseline',baseline?h.newCount+' new':'Pending',
+      baseline?baseline.cleared.length+' no longer detected':'Waiting for a complete scan'));
+  }
+  function queue(panel,h){
+    const controls=bar();controls.classList.add('split');
+    const options=['All','New','Existing','Open','Accepted risk','False positive','Resolved · verify'];
+    controls.append(el('h3','Repository findings'),pick('Finding filter',options.map(v=>[v,v]),filter,v=>{filter=v;draw()}));
+    if(state.local){
+      const reset=btn('Set current baseline',()=>{
+        if(confirm('Compare future findings against the current review? This replaces the previous baseline.'))action('baseline')
+      },'btn-ghost');
+      reset.disabled=!!h.incomplete;controls.append(reset);
+    }
+    panel.append(controls,sub('Urgent findings come first. New findings lead within each priority. Accepted risks and unverified resolutions still count.'));
+    const rows=el('div','','rows');
+    for(const f of h.findings){
+      if(filter==='New'&&!f.fresh||filter==='Existing'&&f.fresh||
+        options.indexOf(filter)>2&&states.find(([v])=>v===f.status)?.[1]!==filter)continue;
+      const row=el('article','','row');
+      row.append(bar(el('span',f.severity,'sev-pill '+f.severity),el('code',f.file+':'+f.line),el('strong',f.message)),
+        sub(f.suggestion),window.guardianTriage(f));
+      if(state.local||(f.comments&&f.comments.length)||f.assignee){
+        const collab=el('details','','collab-box');
+        const notes=f.comments||[];
+        collab.append(el('summary','Team collaboration'+(f.assignee?' · @'+f.assignee:'')+' · '+notes.length+' note'+(notes.length===1?'':'s')));
+        if(state.local){
+          const ownerIn=el('input');ownerIn.type='text';ownerIn.placeholder='Assign owner (e.g. alice)';ownerIn.value=f.assignee||'';
+          ownerIn.setAttribute('aria-label','Assignee for '+f.file+' line '+f.line);
+          collab.append(bar(ownerIn,btn('Save owner',()=>action('assign',{uid:f.uid,assignee:ownerIn.value}),'btn-ghost')));
+        }
+        if(notes.length){
+          const list=el('div');
+          for(const c of notes){
+            const item=el('div','','collab-note');
+            item.append(el('strong',c.author+' ('+c.role+') · '+new Date(c.time).toLocaleString()),el('div',c.text));
+            list.append(item);
+          }
+          collab.append(list);
+        }
+        if(state.local){
+          const actorIn=el('input');actorIn.type='text';actorIn.placeholder='Your name';actorIn.value=getActor();actorIn.style.width='120px';
+          const noteIn=el('input');noteIn.type='text';noteIn.placeholder='Add review comment or handoff note…';noteIn.style.flex='1';
+          collab.append(bar(actorIn,noteIn,btn('Post note',()=>{setActor(actorIn.value);action('comment',{uid:f.uid,actor:actorIn.value,comment:noteIn.value})},'btn-secondary')));
+        }
+        row.append(collab);
+      }
+      rows.append(row)
+    }
+    if(!rows.childElementCount)rows.append(sub('No findings in this view.'));
+    panel.append(rows);
+    if(h.baseline?.cleared.length){
+      const d=el('details');d.append(el('summary','No longer detected · '+h.baseline.cleared.length));
+      for(const f of h.baseline.cleared)d.append(sub(f.file+':'+f.line+' · '+f.check));
+      panel.append(d);
+    }
+  }
+  function historyPanel(panel,h){
+    panel.append(el('h3','Score history'),sub('100 minus 12 per high, 4 per medium and 1 per low finding, with a minimum of 0. False positives cost 0. Incomplete reviews have no score.'),chart(h.history));
+    const rows=el('div','','rows');
+    for(const p of h.history.slice().reverse()){
+      const detail=el('div','','row');
+      detail.append(bar(el('strong',p.score==null?'Incomplete':p.score+'/100'),el('code','#'+p.run+' · '+p.reason),
+        sub(new Date(p.time).toLocaleString()),sub(p.high+' high · '+p.medium+' medium · '+p.low+' low')));
+      rows.append(detail);
+    }
+    panel.append(rows,sub('Open Review queue for individual deductions. Showing up to 60 recorded updates.'));
+  }
+  function mapPanel(panel){
+    const {nodes,edges}=state.graph, o=state.overview;
+    if(!nodes.includes(focus))focus=o.entryCandidates[0]||o.mostImported[0]?.[0]||nodes[0];
+    const controls=bar(el('h3','Architecture'),level());
+    if(state.aiEnabled)controls.append(btn('Explain architecture',()=>action('explain'),'btn-primary'));
+    else if(window.openGuardianChat)controls.append(btn('Ask Guardian AI',()=>window.openGuardianChat({repository:true,level:depth,prompt:'Explain the architecture and cite dependencies.'})));
+    panel.append(controls,el('p',o.fileCount+' reviewed text files · '+nodes.length+' modules · '+edges.length+' local import links'));
+    panel.append(sub('Folders by file count · '+o.directories.map(([dir,n])=>dir+' ('+n+')').join('   /   ')));
+    if(o.entryCandidates.length)panel.append(sub('Possible entry points · '+o.entryCandidates.join(', ')));
+    if(nodes.length){
+      const nav=v=>{focus=v;draw()};
+      panel.append(pick('Explore module',nodes.map(n=>[n,n]),focus,nav));
+      const map=el('div','','map');
+      function column(label,files){
+        const box=el('div'),list=el('div','','nodes');
+        box.append(cap(label),list);
+        for(const n of files)list.append(btn(n,()=>nav(n)));
+        if(!files.length)list.append(sub('None detected'));
+        return box
+      }
+      map.append(column('Imported by',edges.filter(e=>e[1]===focus).map(e=>e[0])),el('div','→','arrow'),el('div',focus,'center'),
+        el('div','→','arrow'),column('Imports',edges.filter(e=>e[0]===focus).map(e=>e[1])));
+      panel.append(map,sub('Select a connected file to explore its imports. Only resolved project links appear here.'));
+    } else panel.append(sub('No supported modules in this review.'));
+    if(response)panel.append(el('p',response,'answer'));
+  }
+  function planPanel(panel,h){
+    const choices=h.findings.filter(f=>f.status==='open'&&!f.reviewOnly&&f.check!=='secrets');
+    const controls=bar(el('h3','Remediation plan'),level());
+    const generate=btn('Draft plan',()=>action('plan',{ids:[...chosen.values()]}),'btn-primary');
+    generate.disabled=!state.aiEnabled||!chosen.size||busy;
+    controls.append(generate);
+    panel.append(controls,el('p',state.aiEnabled?'Choose up to six files. '+state.provider+' receives a redacted excerpt for each selected line. Approve edits individually.':'Connect OpenRouter in AI Chat to generate plans.'));
+    const list=el('div','','rows');
+    list.style.maxHeight='230px';
+    for(const f of choices){
+      const label=el('label','','bar row');
+      const check=el('input');check.type='checkbox';check.checked=chosen.get(f.file)===f.uid;
+      check.disabled=!check.checked&&chosen.size>=6&&!chosen.has(f.file);
+      check.onchange=()=>{
+        const top=list.scrollTop;
+        if(check.checked)chosen.set(f.file,f.uid);else chosen.delete(f.file);
+        draw();$('work-panel').querySelector('.rows').scrollTop=top;
+      };
+      label.append(check,el('code',f.file+':'+f.line),sub(f.message));list.append(label);
+    }
+    if(!choices.length)list.append(sub('No eligible open findings. Credential lines are excluded.'));
+    panel.append(list);
+    if(!state.plans.length)return;
+    const plan=state.plans.find(p=>p.id===planId)||state.plans[0];
+    panel.append(pick('Saved plans',state.plans.map(p=>[p.id,new Date(p.time).toLocaleString()+' · '+p.steps.length+' files']),plan.id,id=>{planId=id;draw()}),
+      el('p',plan.summary));
+    plan.steps.forEach((step,index)=>{
+      const section=el('article','','row');
+      section.append(el('code',step.file+':'+step.line),el('p',step.why),sub('Check · '+step.verify));
+      if(step.patch){
+        section.append(patchView(step.patch.diff));
+        const actions=bar(el('strong',step.patch.status));
+        const modes={proposed:['apply','reject'],applied:['revert']}[step.patch.status]||[];
+        for(const mode of modes)actions.append(btn({apply:'Approve and apply',reject:'Reject',revert:'Revert'}[mode],
+          ()=>action(mode,{id:plan.id,index}),mode==='apply'?'btn-primary':'btn-secondary'));
+        section.append(actions);
+      }else section.append(sub('Manual change required. No eligible single-line patch.'));
+      panel.append(section);
+    });
+  }
+  function auditPanel(panel){
+    const ver=state.auditVerification||{valid:true,count:0,brokenAt:null};
+    const entries=state.audit||[];
+    const controls=bar(el('h3','Tamper-evident audit log'));
+    controls.classList.add('split');
+    const badge=el('span',ver.valid?'SHA-256 chain verified · '+ver.count+' entries':'Chain integrity error at #'+ver.brokenAt,'audit-badge'+(ver.valid?'':' is-broken'));
+    const exportBtn=btn('Export JSON',()=>{
+      const blob=new Blob([JSON.stringify({repo:state.repo,verification:ver,entries},null,2)],{type:'application/json'});
+      const url=URL.createObjectURL(blob);
+      const a=document.createElement('a');a.href=url;a.download='guardian-audit.json';a.click();
+      setTimeout(()=>URL.revokeObjectURL(url),1000);
+    },'btn-ghost');
+    controls.append(badge,exportBtn);
+    panel.append(controls,sub('Every scan, baseline capture, finding triage, assignment, comment, AI plan, and patch decision is append-only and SHA-256 hash-chained.'));
+    const rows=el('div','','rows');
+    for(const item of entries){
+      const r=el('div','','row');
+      r.append(
+        bar(el('strong',item.action),el('code','#'+item.id+' · '+item.actor+' ('+item.role+')'),sub(new Date(item.time).toLocaleString())),
+        sub((item.target?'Target: '+item.target+' · ':'')+'Hash: '+String(item.hash||'').slice(0,12)+' ← '+String(item.prevHash||'').slice(0,12)),
+        sub(JSON.stringify(item.detail))
+      );
+      rows.append(r);
+    }
+    if(!entries.length)rows.append(sub('No audit entries recorded yet.'));
+    panel.append(rows);
+  }
+  const panels={'Review queue':queue,'Risk history':historyPanel,'Architecture':mapPanel,'Fix plans':planPanel,'Audit log':auditPanel};
+  function draw(){
+    const h=state.health;
+    $('insights').hidden=false;
+    const tabs=$('work-tabs');tabs.replaceChildren();
+    for(const name of Object.keys(panels)){
+      if(name==='Fix plans'&&!state.local)continue;
+      const b=btn(name,()=>{tab=tab===name?'':name;draw()});
+      b.setAttribute('aria-expanded',String(tab===name));b.setAttribute('aria-controls','work-panel');tabs.append(b);
+    }
+    const panel=$('work-panel');panel.replaceChildren();panel.hidden=!tab;
+    if(tab)panels[tab](panel,h);
+  }
+  window.guardianWorkspace=d=>{
+    if(d.health===lastHealth)return;
+    if(lastHealth?.run!==d.health.run){
+      response='';
+      if($('work-message').textContent.startsWith('File updated'))$('work-message').textContent='';
+    }
+    lastHealth=d.health;
+    for(const [file,uid] of chosen)if(!d.health.findings.some(f=>f.uid===uid&&f.status==='open'))chosen.delete(file);
+    metrics(d.health);draw();
+  };
+})();
+</script>

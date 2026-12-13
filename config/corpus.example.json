@@ -1,0 +1,22 @@
+[
+  {
+    "id": "view-import",
+    "check": "xss",
+    "file": "view.ts",
+    "files": {
+      "view.ts": "import {title} from './data'; header.innerHTML = title;",
+      "data.ts": "export const title = location.search;"
+    },
+    "expected": true
+  },
+  {
+    "id": "static-title",
+    "check": "xss",
+    "file": "view.ts",
+    "files": {
+      "view.ts": "import {title} from './data'; header.innerHTML = title;",
+      "data.ts": "export const title = 'Welcome';"
+    },
+    "expected": false
+  }
+]

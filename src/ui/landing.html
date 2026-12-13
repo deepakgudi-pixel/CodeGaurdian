@@ -1,0 +1,585 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Code Guardian · Workspace</title>
+<style>
+:root {
+  color-scheme: dark;
+  --bg: #080d0f;
+  --surface: #10171a;
+  --surface-2: #141d21;
+  --surface-3: #0c1214;
+  --border: #263337;
+  --border-strong: #374a4f;
+  --text: #edf3f1;
+  --text-soft: #c5d1ce;
+  --text-muted: #93a4a0;
+  --accent: #b8f999;
+  --accent-dim: rgba(184, 249, 153, 0.12);
+  --accent-border: rgba(184, 249, 153, 0.34);
+  --warn: #f0ca7d;
+  --font-sans: "Instrument Sans", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+}
+
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: radial-gradient(circle at 50% 0%, #101b1b 0%, var(--bg) 52%);
+  color: var(--text);
+  font: 15px/1.55 var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+.visually-hidden:where(:not(:focus-within, :active)) {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
+}
+.skip-link:focus {
+  position: fixed;
+  top: 12px;
+  left: 16px;
+  z-index: 100;
+  padding: 10px 14px;
+  border-radius: 8px;
+  background: var(--accent);
+  color: #0f1b13;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.topbar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  backdrop-filter: blur(12px);
+  background: rgba(8, 13, 15, 0.84);
+  border-bottom: 1px solid var(--border);
+}
+.topbar-inner, main {
+  max-width: 1120px;
+  margin: 0 auto;
+  padding-inline: clamp(16px, 4vw, 48px);
+}
+.topbar-inner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 60px;
+  padding-block: 10px;
+}
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 11px;
+}
+.logo {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  background: linear-gradient(145deg, #c7fca9, #96e97a);
+  color: #0d1a11;
+  font: 700 20px/1 var(--font-mono);
+  box-shadow: 0 2px 12px rgba(184, 249, 153, 0.22);
+}
+.brand-name { font-size: 18px; font-weight: 700; letter-spacing: -0.03em; }
+.workspace-pill {
+  margin-left: auto;
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-soft);
+  font: 12px/1.2 var(--font-mono);
+}
+
+main { padding-top: 28px; padding-bottom: 56px; }
+
+.hero {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  padding: 32px 34px;
+  border-radius: 16px;
+  border: 1px solid #30413a;
+  background:
+    radial-gradient(ellipse at 95% 95%, rgba(56, 94, 56, 0.55) 0%, transparent 52%),
+    linear-gradient(115deg, #121c1e 0%, #0f1618 60%, #18271e 100%);
+  margin-bottom: 20px;
+}
+.hero::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background-image:
+    linear-gradient(rgba(186, 205, 185, 0.06) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(186, 205, 185, 0.06) 1px, transparent 1px);
+  background-size: 28px 28px;
+  mask-image: linear-gradient(90deg, transparent 5%, #000 70%);
+}
+.hero h1 {
+  font-size: clamp(36px, 5.5vw, 62px);
+  line-height: 1.04;
+  letter-spacing: -0.055em;
+  margin: 0;
+}
+.hero h1 span { color: var(--accent); }
+.hero p { margin: 10px 0 0; color: var(--text-soft); max-width: 56ch; }
+
+.active-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 18px;
+  padding: 12px 16px;
+  border-radius: 12px;
+  border: 1px solid var(--accent-border);
+  background: var(--accent-dim);
+}
+.active-banner a {
+  color: var(--accent);
+  font-weight: 600;
+  text-decoration: none;
+}
+.active-banner a:hover { text-decoration: underline; }
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.card {
+  padding: 22px 24px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.card h2 {
+  font-size: 21px;
+  letter-spacing: -0.035em;
+  margin: 0;
+}
+.card h3 {
+  font-size: 16px;
+  letter-spacing: -0.02em;
+  margin: 4px 0 0;
+}
+.card p { margin: 0; color: var(--text-muted); font-size: 14px; }
+
+.divider {
+  border: 0;
+  border-top: 1px solid var(--border);
+  margin: 4px 0;
+}
+
+.btn-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.field {
+  display: grid;
+  gap: 5px;
+  margin-top: 8px;
+}
+.field label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-soft);
+}
+
+.check-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  font-size: 13px;
+  color: var(--text-soft);
+  cursor: pointer;
+}
+.check-row input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  min-height: 16px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+button, input:not([type="checkbox"]), select {
+  font: inherit;
+  min-height: 40px;
+  padding: 9px 13px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-3);
+  color: var(--text);
+  max-width: 100%;
+}
+input:not([type="checkbox"]), select { width: 100%; }
+input::placeholder { color: #758783; }
+
+button, .link-btn {
+  cursor: pointer;
+  font-size: 13.5px;
+  font-weight: 600;
+  background: var(--accent);
+  color: #0e1c12;
+  border: 1px solid #a4eb83;
+  border-radius: 8px;
+  min-height: 40px;
+  padding: 9px 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  text-decoration: none;
+  transition: filter 0.15s ease, transform 0.1s ease;
+}
+button:hover:not(:disabled), .link-btn:hover { filter: brightness(1.08); }
+button:active:not(:disabled) { transform: translateY(1px); }
+button.alt, .link-btn.alt {
+  background: #1b2824;
+  color: #dcebe0;
+  border-color: #3f554b;
+}
+button:disabled { opacity: 0.5; cursor: not-allowed; }
+button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible, a:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+details {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-3);
+  padding: 10px 13px;
+}
+summary {
+  cursor: pointer;
+  color: var(--text-soft);
+  font-weight: 500;
+  font-size: 13.5px;
+}
+details .btn-row { margin-top: 10px; }
+
+.device-box {
+  border: 1px solid var(--accent-border);
+  border-radius: 12px;
+  background: #0c1415;
+  padding: 14px 16px;
+  display: grid;
+  gap: 10px;
+}
+.device-code-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.device-code {
+  font: 700 22px/1.2 var(--font-mono);
+  letter-spacing: 0.12em;
+  color: var(--accent);
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--accent-border);
+  background: var(--accent-dim);
+}
+.device-status {
+  font-size: 13px;
+  color: var(--text-soft);
+}
+
+#repos {
+  margin-top: 18px;
+}
+
+.footer-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 16px;
+}
+#msg {
+  margin: 0;
+  color: var(--warn);
+  font-size: 13.5px;
+  min-height: 1.4em;
+}
+[hidden] { display: none !important; }
+
+@media (max-width: 760px) {
+  .grid { grid-template-columns: 1fr; }
+  .hero { padding: 24px 20px; }
+  .card { padding: 18px; }
+}
+@media (forced-colors: active) {
+  .card, .hero, .active-banner, .device-box, button, input, select { border: 1px solid CanvasText; }
+}
+</style>
+</head>
+<body>
+<a href="#main-content" class="skip-link visually-hidden">Skip to main content</a>
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="brand">
+      <span class="logo" aria-hidden="true">◈</span>
+      <b class="brand-name">Code Guardian</b>
+    </div>
+    <span class="workspace-pill">Workspace</span>
+  </div>
+</header>
+
+<main id="main-content" tabindex="-1">
+  <section class="hero" aria-label="Workspace introduction">
+    <h1>Open a repository<span>.</span></h1>
+    <p>Review source, trace findings to Git history, and ask source-backed questions about the code.</p>
+  </section>
+
+  <div id="active" class="active-banner" hidden></div>
+
+  <div class="grid">
+    <section class="card" aria-labelledby="gh-heading">
+      <h2 id="gh-heading">GitHub browser login</h2>
+      <p>Sign in with GitHub, grant access to selected repositories, then choose one to review.</p>
+      <div class="btn-row">
+        <button id="connect" type="button">Sign in with GitHub</button>
+        <button hidden class="alt" id="useDevice" type="button">Device code login</button>
+        <button hidden class="alt" id="install" type="button">Manage installation</button>
+      </div>
+
+      <div id="deviceBox" class="device-box" hidden aria-live="polite">
+        <p style="color:var(--text-soft)">Enter this one-time code on GitHub to sign in:</p>
+        <div class="device-code-row">
+          <code id="deviceCode" class="device-code">----</code>
+          <button id="copyCode" type="button" class="alt">Copy code</button>
+        </div>
+        <div class="btn-row">
+          <a id="deviceLink" class="link-btn" href="https://github.com/login/device" target="_blank" rel="noopener noreferrer">Open github.com/login/device ↗</a>
+          <button id="cancelDevice" type="button" class="alt">Cancel</button>
+        </div>
+        <div id="deviceStatus" class="device-status">Waiting for authorization…</div>
+      </div>
+
+      <details id="setup" hidden>
+        <summary>First-time GitHub setup</summary>
+        <p id="setupHint" style="margin-top:8px">Register a read-only Code Guardian GitHub App in one click (no webhook tunnel needed locally), or sign in with a Client ID via Device Flow.</p>
+        <div class="field" id="ownerField">
+          <label for="owner">Deployment owner key</label>
+          <input type="password" id="owner" placeholder="Enter deployment owner key" autocomplete="off" spellcheck="false">
+        </div>
+        <div class="btn-row">
+          <button id="register" type="button">Create on GitHub</button>
+        </div>
+        <div id="deviceSetup">
+          <hr class="divider" style="margin-top:14px">
+          <div class="field">
+            <label for="clientId">Or connect with a GitHub App / OAuth Client ID (Device Flow)</label>
+            <input id="clientId" placeholder="Iv1.… or Ov23li…" autocomplete="off" spellcheck="false" autocapitalize="none">
+          </div>
+          <label class="check-row"><input type="checkbox" id="saveClient" checked> Save Client ID for future sessions</label>
+          <div class="btn-row">
+            <button id="deviceStart" type="button" class="alt">Sign in with Device Flow</button>
+          </div>
+        </div>
+      </details>
+
+      <div id="cliBox" hidden>
+        <hr class="divider">
+        <h3>GitHub CLI login</h3>
+        <p style="margin:6px 0 10px">Use the signed-in GitHub CLI account for a read-only repository snapshot.</p>
+        <div class="btn-row">
+          <button class="alt" id="cli" type="button">Use GitHub CLI account</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="card" id="localBox" aria-labelledby="local-heading">
+      <h2 id="local-heading">Local folder</h2>
+      <p id="localText">Open a Git working tree through the companion on this computer. Saves and commits trigger a review.</p>
+      <div class="btn-row">
+        <button id="browse" type="button">Choose folder</button>
+      </div>
+      <details id="manual">
+        <summary>Enter folder path</summary>
+        <div class="field">
+          <label for="path">Git repository path</label>
+          <input id="path" placeholder="/absolute/path/to/repository" autocomplete="off" spellcheck="false" autocapitalize="none">
+        </div>
+        <div class="btn-row">
+          <button id="open" type="button" class="alt">Open folder</button>
+        </div>
+      </details>
+    </section>
+  </div>
+
+  <section class="card" id="repos" hidden aria-labelledby="repos-heading">
+    <h2 id="repos-heading">Select a repository</h2>
+    <div class="field" style="margin-top:0">
+      <label for="list">Accessible repositories</label>
+      <select id="list"></select>
+    </div>
+    <div class="btn-row">
+      <button id="select" type="button">Review selected repository</button>
+    </div>
+  </section>
+
+  <div class="footer-bar">
+    <p id="msg" role="status" aria-live="polite"></p>
+    <button class="alt" id="logout" type="button" hidden>End session</button>
+  </div>
+</main>
+
+<script>
+const $=id=>document.getElementById(id);
+let state,csrfToken='__CSRF__',pollTimer=null;
+
+async function post(url,body={}){
+  const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json','x-guardian-csrf':csrfToken},body:JSON.stringify(body)});
+  const value=await r.json();
+  if(!r.ok)throw Error(value.error||value);
+  return value;
+}
+
+function stopDevicePolling(){
+  if(pollTimer){clearTimeout(pollTimer);pollTimer=null}
+  $('deviceBox').hidden=true;
+}
+
+async function beginDeviceFlow(opts={}){
+  stopDevicePolling();
+  const d=await post('/device/start',opts);
+  $('deviceCode').textContent=d.userCode;
+  $('deviceLink').href=d.verificationUri||'https://github.com/login/device';
+  $('deviceStatus').textContent='Waiting for authorization on GitHub…';
+  $('deviceBox').hidden=false;
+
+  const schedule=(sec)=>{
+    pollTimer=setTimeout(async()=>{
+      try{
+        const res=await post('/device/poll');
+        if(res.status==='pending'){schedule(res.interval||sec);return}
+        if(res.csrf)csrfToken=res.csrf;
+        stopDevicePolling();
+        if(res.status==='install'&&res.installUrl){location.href=res.installUrl;return}
+        if(res.opened){location.href='/review';return}
+        await refresh();
+        $('repos').scrollIntoView({behavior:'smooth'});
+      }catch(e){
+        stopDevicePolling();
+        $('msg').textContent=e.message;
+      }
+    },Math.max(5,Number(sec)||5)*1000);
+  };
+  schedule(d.interval||5);
+}
+
+async function refresh(){
+  state=await(await fetch('/state')).json();
+  if(state.csrf)csrfToken=state.csrf;
+  $('setup').hidden=state.app;
+  $('ownerField').hidden=state.local;
+  $('deviceSetup').hidden=!state.local;
+  $('connect').textContent='Sign in with GitHub';
+  $('useDevice').hidden=!state.oauthRedirect||!state.deviceFlow;
+  $('cliBox').hidden=!state.local;
+  $('install').hidden=!state.appSlug||!state.login||state.login==='Local GitHub CLI';
+  $('logout').hidden=!state.login&&!state.active;
+  $('browse').hidden=$('manual').hidden=!state.local;
+  if(!state.local)$('localText').textContent='Start the Code Guardian companion on your computer with npm start, then open the loopback address printed in your terminal.';
+  $('repos').hidden=!state.options.length;
+  $('list').replaceChildren(...state.options.map(r=>new Option(r.name,r.id)));
+  if(state.active){
+    $('active').hidden=false;
+    const label=document.createElement('span');
+    label.textContent='Active repository: '+state.active;
+    const a=document.createElement('a');
+    a.href='/review';
+    a.textContent='Return to review console →';
+    $('active').replaceChildren(label,a);
+  }else{
+    $('active').hidden=true;
+    $('active').replaceChildren();
+  }
+}
+
+function action(id,fn){
+  $(id).onclick=async()=>{
+    const b=$(id);
+    b.disabled=true;
+    $('msg').textContent='Working…';
+    try{await fn();$('msg').textContent=''}
+    catch(e){$('msg').textContent=e.message}
+    finally{b.disabled=false}
+  };
+}
+
+action('connect',async()=>{
+  if(state.oauthRedirect)location.href='/signin';
+  else if(state.deviceFlow)await beginDeviceFlow();
+  else $('setup').open=true;
+});
+action('useDevice',()=>beginDeviceFlow());
+action('deviceStart',()=>beginDeviceFlow({clientId:$('clientId').value,save:$('saveClient').checked}));
+$('cancelDevice').onclick=()=>{stopDevicePolling();$('msg').textContent=''};
+$('copyCode').onclick=async()=>{
+  try{
+    await navigator.clipboard.writeText($('deviceCode').textContent);
+    $('copyCode').textContent='Copied';
+    setTimeout(()=>{$('copyCode').textContent='Copy code'},1400);
+  }catch{}
+};
+
+action('register',async()=>{
+  const d=await post('/manifest',{owner:$('owner').value});
+  const form=document.createElement('form');
+  form.method='POST';
+  form.action=d.action;
+  const input=document.createElement('input');
+  input.type='hidden';
+  input.name='manifest';
+  input.value=JSON.stringify(d.manifest);
+  form.append(input);
+  document.body.append(form);
+  form.submit();
+});
+action('cli',async()=>{
+  const r=await post('/cli');
+  if(r.opened)location.href='/review';
+  else{await refresh();$('repos').scrollIntoView({behavior:'smooth'})}
+});
+action('install',async()=>location.href=(await post('/install')).url);
+for(const [id,url,body] of [
+  ['browse','/local',()=>({})],
+  ['open','/local',()=>({path:$('path').value})],
+  ['select','/select',()=>({id:Number($('list').value)})]
+]){
+  action(id,async()=>{await post(url,body());location.href='/review'});
+}
+action('logout',async()=>{stopDevicePolling();await post('/logout');location.href='/'});
+refresh();
+</script>
+</body>
+</html>

@@ -1,0 +1,80 @@
+{
+  "name": "code-guardian-vscode",
+  "displayName": "Code Guardian",
+  "description": "Local-first Tree-sitter security diagnostics, CI merge gate checks, and remediation console inside VS Code.",
+  "version": "1.0.0",
+  "publisher": "code-guardian",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Linters",
+    "Programming Languages",
+    "Other"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "codeGuardian.scanFile",
+        "title": "Code Guardian: Scan Current File"
+      },
+      {
+        "command": "codeGuardian.scanWorkspace",
+        "title": "Code Guardian: Check CI Merge Gate"
+      },
+      {
+        "command": "codeGuardian.openDashboard",
+        "title": "Code Guardian: Open Review Console"
+      },
+      {
+        "command": "codeGuardian.clearDiagnostics",
+        "title": "Code Guardian: Clear Diagnostics"
+      }
+    ],
+    "configuration": {
+      "title": "Code Guardian",
+      "properties": {
+        "codeGuardian.nodePath": {
+          "type": "string",
+          "default": "node",
+          "description": "Path to Node.js 22+ runtime used to execute Code Guardian.",
+          "scope": "machine"
+        },
+        "codeGuardian.guardianPath": {
+          "type": "string",
+          "default": "",
+          "description": "Path to the Code Guardian installation directory (containing src/entry/ci.mjs).",
+          "scope": "machine"
+        },
+        "codeGuardian.policyPath": {
+          "type": "string",
+          "default": "",
+          "description": "Optional path to a Code Guardian JSON policy file."
+        },
+        "codeGuardian.scanOnSave": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically run Code Guardian static checks on saved source files."
+        },
+        "codeGuardian.dashboardUrl": {
+          "type": "string",
+          "default": "http://127.0.0.1:4317",
+          "description": "URL for the local Code Guardian review console."
+        }
+      }
+    }
+  },
+  "files": [
+    "extension.js",
+    "README.md"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false
+    }
+  }
+}

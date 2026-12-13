@@ -1,0 +1,556 @@
+<section id="chat" class="ai-quickbar" aria-labelledby="chat-heading">
+  <div class="ai-quickbar-left">
+    <div class="ai-quickbar-title">
+      <h2 id="chat-heading"><span class="ai-spark" aria-hidden="true">✦</span> Guardian AI</h2>
+      <span id="chat-repo" class="head-chip" hidden></span>
+      <span id="chat-ai-pill" class="status-pill is-good" hidden>● OpenRouter</span>
+    </div>
+    <p class="ai-quickbar-sub">Multi-turn chat grounded in MCP source excerpts, Git history, and scan findings.</p>
+  </div>
+  <div class="ai-quickbar-chips">
+    <button type="button" class="prompt-chip" data-quick="What does this repository do and how is it structured?">Summarize repo</button>
+    <button type="button" class="prompt-chip" data-quick="Walk me through the security and code findings in this scan.">Explain findings</button>
+    <button type="button" class="prompt-chip" data-quick="What are the highest-priority fixes I should make first?">Priority fixes</button>
+    <button type="button" id="open-chat-bar" class="btn-primary">Open AI Chat ↗</button>
+  </div>
+</section>
+
+<button type="button" id="ai-fab" class="ai-fab" aria-haspopup="dialog" aria-controls="ai-drawer">✦ Ask AI</button>
+
+<dialog id="ai-drawer" class="ai-drawer" aria-labelledby="ai-drawer-title">
+  <div class="ai-sheet">
+    <header class="ai-head">
+      <div class="ai-head-left">
+        <h2 id="ai-drawer-title" class="ai-title"><span class="ai-spark" aria-hidden="true">✦</span> Guardian AI</h2>
+        <span id="drawer-repo" class="head-chip" hidden></span>
+        <span id="drawer-model" class="status-pill is-good" hidden>OpenRouter</span>
+      </div>
+      <div class="ai-head-actions">
+        <button type="button" id="ai-clear" class="icon-btn">New chat</button>
+        <button type="button" id="ai-close" class="icon-btn" aria-label="Close AI chat">✕</button>
+      </div>
+    </header>
+
+    <div id="ai-messages" class="ai-messages" role="log" aria-live="polite"></div>
+
+    <form id="chat-form" class="ai-composer">
+      <div id="key-fallback" class="key-fallback" hidden>
+        <label for="chatKey" class="visually-hidden">API key</label>
+        <input type="password" id="chatKey" placeholder="OpenRouter API key" autocomplete="off" spellcheck="false" autocapitalize="none">
+        <button type="button" id="useKey" class="btn-primary" style="min-height:34px;padding:5px 12px">Connect</button>
+      </div>
+
+      <div class="context-bar">
+        <span class="status-pill" id="auto-review">OpenRouter</span>
+        <select id="ai-level"  class="scope-select" aria-label="Explanation depth">
+          <option value="beginner">Beginner</option><option value="advanced">Experienced</option>
+        </select>
+        <label for="chatFile"  class="visually-hidden">Context scope</label>
+        <select id="chatFile" class="scope-select" name="file">
+          <option value="">🌐 Whole repository</option>
+        </select>
+        <span id="pin-chip" class="pin-chip" hidden>
+          <span id="pin-text"></span>
+          <button type="button" id="pin-clear" aria-label="Clear line pin">×</button>
+        </span>
+        <button type="button" id="llmReview" class="review-chip" hidden>⚡ Review file</button>
+      </div>
+
+      <div class="composer-box">
+        <label for="ai-input" class="visually-hidden">Message Guardian AI</label>
+        <textarea id="ai-input" rows="1" maxlength="1500" placeholder="Ask about this repository, a file, or how to fix a finding…" enterkeyhint="send"></textarea>
+        <button type="submit" id="ask" class="btn-primary send-btn" aria-label="Send message">↑</button>
+      </div>
+    </form>
+  </div>
+</dialog>
+
+<script>
+(()=>{
+  const e=id=>document.getElementById(id);
+  const drawer=e('ai-drawer');
+  const feed=e('ai-messages');
+  const input=e('ai-input');
+  const fileSel=e('chatFile');
+  const sendBtn=e('ask');
+  const reviewBtn=e('llmReview');
+  const el=(tag,txt='',cls)=>{
+    const n=document.createElement(tag);
+    if(txt!==undefined&&txt!==null)n.textContent=String(txt);
+    if(cls)n.className=cls;
+    return n;
+  };
+
+  let provider='OpenRouter';
+  let pinnedLine=null;
+  let history=[];
+  let activeController=null;
+
+  async function postJson(path,body){
+    const headers={'Content-Type':'application/json','x-guardian-csrf':'__PORTAL_CSRF__'};
+    if(typeof approvalToken!=='undefined')headers['x-guardian-token']=approvalToken;
+    const r=await fetch(path,{
+      method:'POST',
+      headers,
+      body:JSON.stringify(body)
+    });
+    const d=await r.json();
+    if(!r.ok)throw Error(d.error||d);
+    return d;
+  }
+
+  function syncAiState(isConn,auto){
+    const connected=!!isConn;
+    e('auto-review').textContent=auto?'AI review on save':connected?'On-demand AI':'OpenRouter · openrouter/free';
+    e('drawer-model').textContent=provider;
+    e('chat-ai-pill').textContent=provider;
+    e('chat-ai-pill').hidden=!connected;
+    e('drawer-model').hidden=!connected;
+    e('key-fallback').hidden=connected;
+  }
+
+  function syncPin(){
+    const hasFile=!!fileSel.value;
+    reviewBtn.hidden=!hasFile;
+    if(hasFile&&pinnedLine){
+      e('pin-chip').hidden=false;
+      e('pin-text').textContent='line '+pinnedLine;
+    }else{
+      e('pin-chip').hidden=true;
+    }
+  }
+
+  function appendInline(parent,text){
+    const tokenRe=/(`[^`\n]+`|\*\*[^*\n]+\*\*)/g;
+    let last=0,match;
+    while((match=tokenRe.exec(text))!==null){
+      if(match.index>last)parent.append(document.createTextNode(text.slice(last,match.index)));
+      const tok=match[0];
+      if(tok.startsWith('`'))parent.append(el('code',tok.slice(1,-1)));
+      else parent.append(el('strong',tok.slice(2,-2)));
+      last=match.index+tok.length;
+    }
+    if(last<text.length)parent.append(document.createTextNode(text.slice(last)));
+  }
+
+  function renderMarkdown(container,rawText){
+    const nodes=[];
+    const parts=String(rawText||'').split(/(```[\s\S]*?```)/g);
+    for(const part of parts){
+      if(!part)continue;
+      if(part.startsWith('```')&&part.endsWith('```')){
+        const inner=part.slice(3,-3);
+        const firstNl=inner.indexOf('\n');
+        const lang=firstNl>=0?inner.slice(0,firstNl).trim():'code';
+        const codeText=(firstNl>=0?inner.slice(firstNl+1):inner).replace(/^\n+|\n+$/g,'');
+        const wrap=el('div','','md-code');
+        const head=el('div','','md-code-head');
+        head.append(el('span',lang||'code'));
+        const copy=el('button','Copy','btn-ghost');
+        copy.type='button';
+        copy.style.minHeight='22px';
+        copy.style.padding='2px 8px';
+        copy.onclick=async()=>{
+          try{await navigator.clipboard.writeText(codeText);copy.textContent='Copied';setTimeout(()=>{copy.textContent='Copy'},1200)}catch{}
+        };
+        head.append(copy);
+        const pre=el('pre');
+        pre.append(el('code',codeText));
+        wrap.append(head,pre);
+        nodes.push(wrap);
+        continue;
+      }
+
+      const lines=part.split('\n');
+      let listEl=null,listType=null;
+      const flushList=()=>{if(listEl){nodes.push(listEl);listEl=null;listType=null}};
+
+      const cells=line=>line.trim().replace(/^\||\|$/g,'').split(/(?<!\\)\|/).map(x=>x.trim().replace(/\\\|/g,'|'));
+      for(let i=0;i<lines.length;i++){
+        const trimmed=lines[i].trim();
+        if(trimmed.includes('|')&&lines[i+1]?.includes('|')){
+          const labels=cells(trimmed),rule=cells(lines[i+1]);
+          if(labels.length===rule.length&&rule.every(c=>/^:?-{3,}:?$/.test(c))){
+            flushList();
+            const wrapper=el('div'),table=el('table'),head=el('thead'),body=el('tbody');
+            wrapper.style.overflowX='auto';
+            table.style.width='100%';
+            const row=(values,type)=>{
+              const tr=el('tr');
+              labels.forEach((_,j)=>{
+                const cell=el(type);
+                cell.style.cssText='padding:6px 10px;text-align:left;border-bottom:1px solid currentColor';
+                if(type==='th')cell.scope='col';
+                appendInline(cell,values[j]||'');
+                tr.append(cell);
+              });
+              return tr;
+            };
+            head.append(row(labels,'th'));i++;
+            while(lines[i+1]?.includes('|'))body.append(row(cells(lines[++i]),'td'));
+            table.append(head,body);wrapper.append(table);nodes.push(wrapper);
+            continue;
+          }
+        }
+        if(!trimmed){flushList();continue}
+        const hMatch=trimmed.match(/^(#{1,4})\s+(.+)$/);
+        if(hMatch){
+          flushList();
+          const h=el(hMatch[1].length<=2?'h3':'h4');
+          appendInline(h,hMatch[2]);
+          nodes.push(h);
+          continue;
+        }
+        const ulMatch=trimmed.match(/^[-*]\s+(.+)$/);
+        if(ulMatch){
+          if(listType!=='ul'){flushList();listEl=el('ul');listType='ul'}
+          const li=el('li');
+          appendInline(li,ulMatch[1]);
+          listEl.append(li);
+          continue;
+        }
+        const olMatch=trimmed.match(/^\d+\.\s+(.+)$/);
+        if(olMatch){
+          if(listType!=='ol'){flushList();listEl=el('ol');listType='ol'}
+          const li=el('li');
+          appendInline(li,olMatch[1]);
+          listEl.append(li);
+          continue;
+        }
+        flushList();
+        const p=el('p');
+        appendInline(p,trimmed);
+        nodes.push(p);
+      }
+      flushList();
+    }
+    container.replaceChildren(...nodes);
+  }
+
+  function renderSources(sources){
+    if(!Array.isArray(sources)||!sources.length)return null;
+    const d=el('details','','sources-details');
+    const sum=el('summary');
+    sum.append(el('span','Sources · '+sources.map(s=>s.file).join(', '),'summary-left'));
+    d.append(sum);
+
+    for(const src of sources){
+      if(Array.isArray(src.lines)&&src.lines.length){
+        const box=el('div','','code-excerpt');
+        box.setAttribute('role','region');
+        box.setAttribute('aria-label','Source excerpt for '+src.file);
+        box.tabIndex=0;
+        for(const l of src.lines){
+          const row=el('div','','code-line'+(src.line&&l.line===src.line?' is-target':''));
+          const isRedacted=String(l.text).includes('[REDACTED LINE]');
+          row.append(el('span',l.line,'code-ln'),el('span',l.text,'code-txt'+(isRedacted?' is-redacted':'')));
+          box.append(row);
+        }
+        d.append(box);
+      }
+      const commits=String(src.history||'').split('\n').map(s=>s.trim()).filter(Boolean);
+      if(commits.length){
+        const ul=el('ul','','commit-list');
+        ul.style.marginTop='8px';
+        for(const c of commits)ul.append(el('li',c));
+        d.append(ul);
+      }
+    }
+    return d;
+  }
+
+  function renderEmptyState(){
+    const empty=el('div','','ai-empty');
+    empty.append(
+      el('h3','Ask anything about this repo.'),
+      el('p','Responses are grounded in live MCP excerpts, Git history, and findings.')
+    );
+    const starters=el('div','','ai-starters');
+    for(const prompt of [
+      'What does this repository do and how is it structured?',
+      'Walk me through the security and code findings in this scan.',
+      'What are the highest-priority fixes I should make first?',
+      'Explain the main entry point and architecture.'
+    ]){
+      const b=el('button',prompt,'starter-btn');
+      b.type='button';
+      b.append(el('span','→'));
+      b.onclick=()=>submitPrompt(prompt);
+      starters.append(b);
+    }
+    empty.append(starters);
+    feed.replaceChildren(empty);
+  }
+
+  function scrollBottom(){
+    feed.scrollTop=feed.scrollHeight;
+  }
+
+  function autoResize(){
+    input.style.height='auto';
+    input.style.height=Math.min(input.scrollHeight,132)+'px';
+  }
+
+  function setBusy(isBusy){
+    reviewBtn.disabled=isBusy;
+    if(isBusy){
+      sendBtn.textContent='■';
+      sendBtn.setAttribute('aria-label','Stop generating');
+      sendBtn.className='btn-danger send-btn';
+    }else{
+      sendBtn.textContent='↑';
+      sendBtn.setAttribute('aria-label','Send message');
+      sendBtn.className='btn-primary send-btn';
+    }
+  }
+
+  async function submitPrompt(overrideText){
+    const text=(overrideText??input.value).trim();
+    if(!text)return;
+    if(activeController){activeController.abort();return}
+
+    if(feed.querySelector('.ai-empty'))feed.replaceChildren();
+    if(!overrideText){input.value='';autoResize()}
+
+    const file=fileSel.value;
+    const line=pinnedLine||1;
+    const scopeLabel=file?(pinnedLine?file+':'+pinnedLine:file):'Whole repository';
+
+    const uMsg=el('div','','msg msg-user');
+    uMsg.append(el('div',text,'msg-user-bubble'),el('span',scopeLabel,'msg-scope'));
+    feed.append(uMsg);
+
+    const aMsg=el('div','','msg msg-assistant');
+    const aHead=el('div','','msg-assistant-head');
+    aHead.append(el('span','✦','ai-spark'));
+    const modelLabel=el('span','Guardian AI');
+    aHead.append(modelLabel);
+    const typing=el('div','','typing-dots');
+    const em=el('em','Reading MCP context…');
+    em.style.fontStyle='normal';
+    typing.append(el('span'),el('span'),el('span'),em);
+    const mdBody=el('div','','md-body');
+    aMsg.append(aHead,typing,mdBody);
+    feed.append(aMsg);
+    scrollBottom();
+
+    history.push({role:'user',content:text});
+    const controller=new AbortController();
+    activeController=controller;
+    setBusy(true);
+
+    let fullText='';
+    let rafPending=false;
+    const scheduleRender=()=>{
+      if(rafPending)return;
+      rafPending=true;
+      requestAnimationFrame(()=>{
+        rafPending=false;
+        renderMarkdown(mdBody,fullText);
+        scrollBottom();
+      });
+    };
+
+    try{
+      const chatHeaders={'Content-Type':'application/json','x-guardian-csrf':'__PORTAL_CSRF__'};
+      if(typeof approvalToken!=='undefined')chatHeaders['x-guardian-token']=approvalToken;
+      const r=await fetch('/chat',{
+        method:'POST',
+        signal:controller.signal,
+        headers:chatHeaders,
+        body:JSON.stringify({file,line,question:text,messages:history,level:e('ai-level').value,stream:true})
+      });
+
+      if(!r.ok){
+        const err=await r.json().catch(()=>({error:'Request failed'}));
+        throw Error(err.error||'Request failed');
+      }
+
+      const reader=r.body.getReader();
+      const decoder=new TextDecoder();
+      let buf='';
+      let curEvent='message';
+
+      while(true){
+        const {done,value}=await reader.read();
+        if(done)break;
+        buf+=decoder.decode(value,{stream:true});
+
+        let sep;
+        while((sep=buf.indexOf('\n\n'))!==-1){
+          const block=buf.slice(0,sep);
+          buf=buf.slice(sep+2);
+          let eventName=curEvent,dataStr='';
+          for(const rawLine of block.split('\n')){
+            if(rawLine.startsWith('event:'))eventName=rawLine.slice(6).trim();
+            else if(rawLine.startsWith('data:'))dataStr+=rawLine.slice(5).trim();
+          }
+          if(!dataStr)continue;
+          const payload=JSON.parse(dataStr);
+
+          if(eventName==='status'){
+            const em=typing.querySelector('em');
+            if(em)em.textContent=payload.text;
+          }else if(eventName==='sources'){
+            const srcEl=renderSources(payload.sources);
+            if(srcEl)aMsg.append(srcEl);
+          }else if(eventName==='token'){
+            typing.remove();
+            fullText+=payload.text||'';
+            scheduleRender();
+          }else if(eventName==='done'){
+            typing.remove();
+            if(payload.model)modelLabel.textContent=payload.model;
+          }else if(eventName==='error'){
+            throw Error(payload.message||'Model error');
+          }
+        }
+      }
+
+      typing.remove();
+      if(fullText){
+        renderMarkdown(mdBody,fullText);
+        history.push({role:'assistant',content:fullText});
+      }
+    }catch(err){
+      typing.remove();
+      if(err.name==='AbortError'){
+        if(fullText)history.push({role:'assistant',content:fullText});
+        else mdBody.append(el('p','Generation stopped.'));
+      }else{
+        history.pop();
+        const errP=el('p',err.message);
+        errP.style.color='var(--high)';
+        mdBody.replaceChildren(errP);
+      }
+    }finally{
+      activeController=null;
+      setBusy(false);
+      scrollBottom();
+    }
+  }
+
+  async function runFileReview(){
+    const file=fileSel.value;
+    if(!file)return;
+    if(feed.querySelector('.ai-empty'))feed.replaceChildren();
+    const uMsg=el('div','','msg msg-user');
+    uMsg.append(el('div','Run AI file review on '+file,'msg-user-bubble'));
+    feed.append(uMsg);
+
+    const aMsg=el('div','','msg msg-assistant');
+    const typing=el('div','','typing-dots');
+    const em=el('em','Inspecting '+file+' with '+provider+'…');
+    em.style.fontStyle='normal';
+    typing.append(el('span'),el('span'),el('span'),em);
+    const mdBody=el('div','','md-body');
+    aMsg.append(typing,mdBody);
+    feed.append(aMsg);
+    scrollBottom();
+
+    reviewBtn.disabled=true;
+    try{
+      const r=await postJson('/model-review',{file});
+      typing.remove();
+      const summary=r.findings.length
+        ? r.findings.map(f=>`- **${f.severity.toUpperCase()}** \`${f.file}:${f.line}\` — ${f.message}\n  ${f.suggestion}`).join('\n')
+        : `No additional logic issues found in \`${file}\` by \`${provider}\`.`;
+      renderMarkdown(mdBody,summary);
+      history.push({role:'user',content:'Run AI file review on '+file},{role:'assistant',content:summary});
+    }catch(err){
+      typing.remove();
+      const p=el('p',err.message);
+      p.style.color='var(--high)';
+      mdBody.replaceChildren(p);
+    }finally{
+      reviewBtn.disabled=false;
+      scrollBottom();
+    }
+  }
+
+  function openDrawer(opts={}){
+    if(opts.level)e('ai-level').value=opts.level;
+    if(opts.repository){fileSel.value='';pinnedLine=null;syncPin()}
+    if(opts.file){
+      if(![...fileSel.options].some(o=>o.value===opts.file))fileSel.add(new Option(opts.file,opts.file));
+      fileSel.value=opts.file;
+      pinnedLine=opts.line||null;
+      syncPin();
+    }
+    if(!drawer.open)drawer.showModal();
+    if(opts.prompt){
+      input.value=opts.prompt;
+      autoResize();
+    }
+    requestAnimationFrame(()=>input.focus());
+  }
+
+  window.openGuardianChat=openDrawer;
+
+  e('open-chat-bar').onclick=()=>openDrawer();
+  e('ai-fab').onclick=()=>openDrawer();
+  e('ai-close').onclick=()=>drawer.close();
+  drawer.addEventListener('click',ev=>{if(ev.target===drawer)drawer.close()});
+  e('ai-clear').onclick=()=>{history=[];renderEmptyState();input.focus()};
+  e('pin-clear').onclick=()=>{pinnedLine=null;syncPin()};
+  fileSel.onchange=()=>{pinnedLine=null;syncPin()};
+  reviewBtn.onclick=runFileReview;
+
+  for(const btn of document.querySelectorAll('[data-quick]')){
+    btn.onclick=()=>{openDrawer();submitPrompt(btn.dataset.quick)};
+  }
+
+  e('chat-form').addEventListener('submit',ev=>{
+    ev.preventDefault();
+    if(activeController){activeController.abort();return}
+    submitPrompt();
+  });
+
+  input.addEventListener('input',autoResize);
+  input.addEventListener('keydown',ev=>{
+    if(ev.key==='Enter'&&!ev.shiftKey){
+      ev.preventDefault();
+      if(ev.isComposing||ev.keyCode===229)return;
+      e('chat-form').requestSubmit();
+    }
+  });
+
+  function notify(text){
+    if(feed.querySelector('.ai-empty'))feed.replaceChildren();
+    feed.append(el('p',text));
+    feed.scrollTop=feed.scrollHeight;
+  }
+  e('useKey').onclick=async()=>{
+    const btn=e('useKey');
+    if(!confirm('Share review excerpts and chat context with OpenRouter? Automatic review may send saved files and use your quota.'))return;
+    btn.disabled=true;
+    try{
+      const r=await postJson('/model',{key:e('chatKey').value.trim()||undefined,consent:true});
+      e('chatKey').value='';
+      provider=r.label;
+      syncAiState(r.connected,r.autoReview);
+      notify('Connected to '+provider);
+      window.refresh?.();
+    }catch(err){notify(err.message)}finally{btn.disabled=false}
+  };
+
+  async function init(){
+    renderEmptyState();
+    const d=await (await fetch('/api')).json();
+    provider=d.provider||'OpenRouter';
+    syncAiState(d.provider,d.autoReview);
+    if(d.repo){
+      e('chat-repo').hidden=false;e('chat-repo').textContent='⌘ '+d.repo;
+      e('drawer-repo').hidden=false;e('drawer-repo').textContent='⌘ '+d.repo;
+    }
+    const prev=fileSel.value;
+    const files=[...new Set(d.runs.flatMap(r=>r.files))].sort();
+    fileSel.replaceChildren(new Option('🌐 Whole repository',''),...files.map(f=>new Option('📄 '+f,f)));
+    if(prev&&files.includes(prev))fileSel.value=prev;
+    syncPin();
+    if(!files.length)setTimeout(init,1800);
+  }
+
+  init();
+})();
+</script>
