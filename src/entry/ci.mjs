@@ -59,26 +59,50 @@ function loadBaselineFile(filePath) {
 
 function resolveChangedFiles(git, filesList, headSha, baseRef) {
   const changed = new Set();
-  if (baseRef) {
+  const collect = (out) => {
+    for (const f of String(out).split('\0').filter(Boolean)) changed.add(f);
+  };
+  const revParse = (ref) => {
     try {
-      const out = git('diff', '--name-only', '-z', `${baseRef}...HEAD`);
-      for (const f of out.split('\0').filter(Boolean)) changed.add(f);
+      return git('rev-parse', '--verify', `${ref}^{commit}`).trim();
     } catch {
-      const out = git('diff', '--name-only', '-z', baseRef);
-      for (const f of out.split('\0').filter(Boolean)) changed.add(f);
+      return '';
+    }
+  };
+
+  if (baseRef) {
+    const baseSha = revParse(baseRef);
+    // `git diff <ref>...HEAD` is always empty when <ref> resolves to HEAD, which would make
+    // `--changed-only HEAD` (the natural pre-commit invocation) silently scan nothing.
+    // Compare the index and working tree against HEAD instead.
+    if (baseSha && headSha && baseSha === headSha) {
+      collect(git('diff', '--name-only', '-z', baseSha));
+      collect(git('ls-files', '--others', '--exclude-standard', '-z'));
+    } else {
+      try {
+        collect(git('diff', '--name-only', '-z', `${baseRef}...HEAD`));
+      } catch {
+        collect(git('diff', '--name-only', '-z', baseRef));
+      }
+      // Untracked files have no merge base; a pre-commit style diff should still see them.
+      try {
+        collect(git('ls-files', '--others', '--exclude-standard', '-z'));
+      } catch {
+        // Not all workspaces expose untracked listing.
+      }
     }
   } else if (headSha) {
-    for (const f of git('diff', '--name-only', '-z', 'HEAD').split('\0').filter(Boolean)) changed.add(f);
-    for (const f of git('ls-files', '--others', '--exclude-standard', '-z').split('\0').filter(Boolean)) changed.add(f);
+    collect(git('diff', '--name-only', '-z', 'HEAD'));
+    collect(git('ls-files', '--others', '--exclude-standard', '-z'));
     if (!changed.size) {
       try {
-        for (const f of git('diff', '--name-only', '-z', 'HEAD~1', 'HEAD').split('\0').filter(Boolean)) changed.add(f);
+        collect(git('diff', '--name-only', '-z', 'HEAD~1', 'HEAD'));
       } catch {
         // Single-commit repository: leave changed empty so we fall back cleanly below.
       }
     }
   }
-  if (!changed.size && !headSha) {
+  if (!changed.size && !headSha && !baseRef) {
     for (const f of filesList) changed.add(f);
   }
   return changed;

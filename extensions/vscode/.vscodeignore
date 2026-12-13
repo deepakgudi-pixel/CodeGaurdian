@@ -1,0 +1,4 @@
+.git
+**/*.ts
+**/*.map
+**/.DS_Store

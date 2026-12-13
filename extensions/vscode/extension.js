@@ -5,6 +5,29 @@ const path = require('node:path');
 const { execFile } = require('node:child_process');
 
 /**
+ * Checks that are actionable while editing. Code-quality metrics (duplication, complexity,
+ * dead code, hygiene) stay in the Review Console and the CI summary, where they belong.
+ */
+const DEFAULT_EDITOR_CHECKS = ['secrets', 'injection', 'paths', 'dom', 'network', 'error_handling'];
+
+/** Fixtures and test corpora intentionally contain dangerous-looking code. */
+const DEFAULT_IGNORED_PATHS = /(^|\/)(?:test|tests|__tests__|__mocks__|eval|fixtures|spec)(?:\/|$)|\.(?:test|spec)\.[cm]?[jt]sx?$/i;
+
+/**
+ * Narrow findings to editor-worthy security checks and drop fixture/test paths.
+ * Path filtering is skipped for explicit single-file scans so a test file still gives feedback.
+ */
+function filterEditorFindings(findings = [], options = {}) {
+  const checks = new Set(options.checks && options.checks.length ? options.checks : DEFAULT_EDITOR_CHECKS);
+  const ignore = options.ignorePaths === false ? null : DEFAULT_IGNORED_PATHS;
+  return findings.filter((item) => {
+    if (!item || !checks.has(item.check)) return false;
+    const rel = String(item.file || '').replace(/\\/g, '/').replace(/^\.\//, '');
+    return !(ignore && ignore.test(rel));
+  });
+}
+
+/**
  * Map Code Guardian finding severity to VS Code DiagnosticSeverity integers
  * (0 = Error, 1 = Warning, 2 = Information).
  */
@@ -39,19 +62,29 @@ function groupDiagnosticsByFile(findings = []) {
 }
 
 /**
- * Resolve the path to src/entry/ci.mjs from explicit installation or extension bundle.
+ * Resolve the path to src/entry/ci.mjs from the configured installation, the open workspace,
+ * or the extension bundle (when it sits inside a full Code Guardian checkout).
  */
 function resolveCiScript(configuredPath, workspaceRoot) {
   const candidates = [
     configuredPath ? path.resolve(configuredPath, 'src', 'entry', 'ci.mjs') : '',
+    workspaceRoot ? path.resolve(workspaceRoot, 'src', 'entry', 'ci.mjs') : '',
     path.resolve(__dirname, '..', '..', 'src', 'entry', 'ci.mjs')
   ].filter(Boolean);
   return candidates.find((candidate) => fs.existsSync(candidate)) || '';
 }
 
 /**
- * Construct safe non-shell argv array for executing Code Guardian headless CI analysis.
+ * Prefer an explicitly configured absolute Node.js binary; otherwise fall back to PATH lookup.
  */
+function resolveNodeBinary(nodePath) {
+  if (nodePath && nodePath !== 'node' && path.isAbsolute(nodePath) && fs.existsSync(nodePath)) {
+    return nodePath;
+  }
+  return 'node';
+}
+
+/** Construct safe non-shell argv array for executing Code Guardian headless CI analysis. */
 function buildCiArgs({ ciScript, repoRoot, file = '', policyPath = '' }) {
   const args = [ciScript, repoRoot, '--json', '--quiet'];
   if (file) args.push('--file', String(file).replace(/\\/g, '/'));
@@ -66,7 +99,8 @@ function runGuardianCli({ nodePath, ciScript, repoRoot, file, policyPath }) {
     if (nodePath && nodePath !== 'node' && path.isAbsolute(nodePath)) {
       env.PATH = `${path.dirname(nodePath)}${path.delimiter}${env.PATH || ''}`;
     }
-    execFile('node', args, { cwd: repoRoot, env, maxBuffer: 16 * 1024 * 1024, timeout: 60000 }, (err, stdout, stderr) => {
+    const command = resolveNodeBinary(nodePath);
+    execFile(command, args, { cwd: repoRoot, env, maxBuffer: 16 * 1024 * 1024, timeout: 60000 }, (err, stdout, stderr) => {
       if (stdout && stdout.trim().startsWith('{')) {
         try {
           return resolve(JSON.parse(stdout));
@@ -89,8 +123,14 @@ function activate(context) {
   statusBar.tooltip = 'Click to run Code Guardian workspace scan & merge gate check';
   statusBar.show();
 
-  const applyDiagnostics = (repoRoot, findings, singleRelFile = '') => {
-    const grouped = groupDiagnosticsByFile(findings);
+  const applyDiagnostics = (repoRoot, findings, singleRelFile = '', options = {}) => {
+    // Editor squiggles are intentionally narrower than the full report: security checks only,
+    // and fixture/test paths are skipped on workspace scans so they don't drown real signal.
+    const visible = filterEditorFindings(findings, {
+      checks: options.checks,
+      ignorePaths: singleRelFile ? false : options.ignorePaths !== false
+    });
+    const grouped = groupDiagnosticsByFile(visible);
     if (singleRelFile) {
       const targetUri = vscode.Uri.file(path.join(repoRoot, singleRelFile));
       const records = grouped.get(singleRelFile.replace(/\\/g, '/')) || [];
@@ -101,7 +141,7 @@ function activate(context) {
         diag.code = rec.check;
         return diag;
       }));
-      return;
+      return visible.length;
     }
 
     diagnostics.clear();
@@ -115,6 +155,7 @@ function activate(context) {
         return diag;
       }));
     }
+    return visible.length;
   };
 
   const scanTarget = async (targetDoc = null) => {
@@ -129,14 +170,25 @@ function activate(context) {
 
     const cfg = vscode.workspace.getConfiguration('codeGuardian');
     const repoRoot = folder.uri.fsPath;
-    const ciScript = resolveCiScript(cfg.get('guardianPath'), repoRoot);
+    const configured = String(cfg.get('guardianPath') || '').trim();
+    const ciScript = resolveCiScript(configured, repoRoot);
     if (!ciScript) {
-      vscode.window.showErrorMessage('Set codeGuardian.guardianPath to your Code Guardian folder.');
+      const choice = await vscode.window.showErrorMessage(
+        'Code Guardian could not find src/entry/ci.mjs. Point codeGuardian.guardianPath at your Code Guardian installation folder.',
+        'Open Settings',
+        'Dismiss'
+      );
+      if (choice === 'Open Settings') {
+        await vscode.commands.executeCommand('workbench.action.openSettings', 'codeGuardian.guardianPath');
+      }
       return;
     }
 
     const relFile = targetDoc ? path.relative(repoRoot, targetDoc.uri.fsPath).replace(/\\/g, '/') : '';
-    if (relFile.startsWith('..')) return;
+    if (relFile.startsWith('..')) {
+      vscode.window.showInformationMessage('That file is outside the selected workspace folder.');
+      return;
+    }
 
     statusBar.text = '$(sync~spin) Guardian scanning…';
     try {
@@ -148,13 +200,29 @@ function activate(context) {
         policyPath: cfg.get('policyPath') || ''
       });
       const gate = result.gate || { verdict: 'passed', score: 100, counts: { high: 0, medium: 0, low: 0 }, reasons: [], findings: [] };
-      applyDiagnostics(repoRoot, gate.findings, relFile);
+      const counts = gate.counts || { high: 0, medium: 0, low: 0, total: 0 };
+      const shown = applyDiagnostics(repoRoot, gate.findings, relFile, {
+        checks: cfg.get('editorChecks'),
+        ignorePaths: cfg.get('ignoreFixturePaths')
+      });
       statusBar.text = `$(shield) Guardian ${gate.score}/100 · ${gate.verdict}`;
-      output.appendLine(`[${new Date().toISOString()}] ${relFile || 'workspace'}: score=${gate.score} verdict=${gate.verdict} findings=${gate.counts.total}`);
+      statusBar.tooltip = `${counts.high || 0} high · ${counts.medium || 0} medium · ${shown} shown in editor`;
+      output.appendLine(
+        `[${new Date().toISOString()}] ${relFile || 'workspace'}: score=${gate.score} verdict=${gate.verdict}` +
+          ` findings=${counts.total ?? 0} shown=${shown}`
+      );
       if (!relFile && !gate.passed) {
-        vscode.window.showWarningMessage(`Code Guardian CI gate blocked (${gate.score}/100): ${gate.reasons.join('; ')}`);
+        const hidden = Math.max(0, (counts.total || 0) - shown);
+        vscode.window.showWarningMessage(
+          `Code Guardian CI gate blocked (${gate.score}/100): ${gate.reasons.join('; ')}` +
+            (hidden ? ` — ${hidden} more finding(s) in the Review Console.` : '')
+        );
       } else if (!relFile) {
-        vscode.window.showInformationMessage(`Code Guardian passed (${gate.score}/100, ${gate.counts.total} findings).`);
+        const hidden = Math.max(0, (counts.total || 0) - shown);
+        vscode.window.showInformationMessage(
+          `Code Guardian passed (${gate.score}/100, ${counts.total || 0} findings).` +
+            (hidden ? ` ${hidden} non-security finding(s) are in the Review Console.` : '')
+        );
       }
     } catch (err) {
       statusBar.text = '$(shield) Guardian error';
@@ -199,6 +267,8 @@ module.exports = {
   deactivate,
   severityToDiagnosticLevel,
   groupDiagnosticsByFile,
+  filterEditorFindings,
   resolveCiScript,
+  resolveNodeBinary,
   buildCiArgs
 };

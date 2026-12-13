@@ -1,0 +1,64 @@
+<div class="portal-bar" role="region" aria-label="Code Guardian session">
+  <a class="portal-bar-link" href="/">Switch repository</a>
+  <button class="portal-bar-button" id="portalSignout" type="button">Sign out</button>
+</div>
+<style>
+  .portal-bar {
+    position: fixed;
+    left: 18px;
+    bottom: 18px;
+    z-index: 30;
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    padding: 8px 10px;
+    border-radius: 12px;
+    background: rgba(17, 24, 39, 0.92);
+    border: 1px solid rgba(148, 163, 184, 0.35);
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+    font: 500 13px/1.2 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  .portal-bar-link,
+  .portal-bar-button {
+    color: #e2e8f0;
+    background: transparent;
+    border: 1px solid rgba(148, 163, 184, 0.4);
+    border-radius: 8px;
+    padding: 6px 10px;
+    text-decoration: none;
+    cursor: pointer;
+    font: inherit;
+  }
+  .portal-bar-link:hover,
+  .portal-bar-button:hover {
+    border-color: #38bdf8;
+    color: #ffffff;
+  }
+  .portal-bar-button:disabled {
+    opacity: 0.6;
+    cursor: progress;
+  }
+  @media print {
+    .portal-bar { display: none; }
+  }
+</style>
+<script>
+  (() => {
+    const button = document.getElementById('portalSignout');
+    if (!button) return;
+    button.addEventListener('click', async () => {
+      button.disabled = true;
+      button.textContent = 'Signing out…';
+      try {
+        await fetch('/logout', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-guardian-csrf': '__PORTAL_CSRF__' },
+          body: '{}'
+        });
+      } catch {
+        // Redirect regardless: the landing page will establish a fresh session.
+      }
+      location.href = '/';
+    });
+  })();
+</script>

@@ -1,9 +1,21 @@
 {
   "name": "code-guardian-vscode",
   "displayName": "Code Guardian",
-  "description": "Local-first Tree-sitter security diagnostics, CI merge gate checks, and remediation console inside VS Code.",
-  "version": "1.0.0",
+  "description": "Local-first Tree-sitter security diagnostics in VS Code — inline findings on save, CI merge-gate checks, and a link to the remediation console.",
+  "version": "1.1.0",
   "publisher": "code-guardian",
+  "license": "ISC",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/deepakgudi-pixel/CodeGaurdian.git"
+  },
+  "keywords": [
+    "security",
+    "static-analysis",
+    "secrets",
+    "injection",
+    "tree-sitter"
+  ],
   "engines": {
     "vscode": "^1.85.0"
   },
@@ -16,6 +28,9 @@
     "onStartupFinished"
   ],
   "main": "./extension.js",
+  "scripts": {
+    "package": "npx --yes @vscode/vsce package"
+  },
   "contributes": {
     "commands": [
       {
@@ -47,23 +62,45 @@
         "codeGuardian.guardianPath": {
           "type": "string",
           "default": "",
-          "description": "Path to the Code Guardian installation directory (containing src/entry/ci.mjs).",
+          "description": "Path to your Code Guardian installation folder (the one containing src/entry/ci.mjs). Required when the extension is installed from a .vsix rather than run inside the Code Guardian repository.",
           "scope": "machine"
         },
         "codeGuardian.policyPath": {
           "type": "string",
           "default": "",
-          "description": "Optional path to a Code Guardian JSON policy file."
+          "description": "Optional path to a Code Guardian JSON policy file.",
+          "scope": "machine"
         },
         "codeGuardian.scanOnSave": {
           "type": "boolean",
           "default": true,
-          "description": "Automatically run Code Guardian static checks on saved source files."
+          "description": "Automatically scan the saved file and show security findings inline."
+        },
+        "codeGuardian.editorChecks": {
+          "type": "array",
+          "default": [
+            "secrets",
+            "injection",
+            "paths",
+            "dom",
+            "network",
+            "error_handling"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "description": "Checks shown as editor diagnostics. Code-quality metrics (duplication, complexity, dead code, hygiene) stay in the Review Console and CI summary."
+        },
+        "codeGuardian.ignoreFixturePaths": {
+          "type": "boolean",
+          "default": true,
+          "description": "Skip test/, spec/, fixtures/ and eval/ paths on workspace scans. Explicit single-file scans are always shown."
         },
         "codeGuardian.dashboardUrl": {
           "type": "string",
           "default": "http://127.0.0.1:4317",
-          "description": "URL for the local Code Guardian review console."
+          "description": "URL for the local Code Guardian review console.",
+          "scope": "machine"
         }
       }
     }

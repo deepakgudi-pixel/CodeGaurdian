@@ -5,3 +5,4 @@ node_modules/
 .guardian-data/
 
 .DS_Store
+*.vsix

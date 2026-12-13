@@ -31,6 +31,23 @@ export async function ghApi(apiPath, token, opts = {}) {
   return response.json();
 }
 
+/** Normalize a GitHub repository payload into the compact shape the onboarding UI renders. */
+const clip = (value, max) => String(value || '').replace(/\s+/g, ' ').trim().slice(0, max);
+
+function describeRepo(repo, extra = {}) {
+  return {
+    id: repo.id,
+    name: repo.full_name,
+    private: Boolean(repo.private),
+    description: clip(repo.description, 160),
+    language: clip(repo.language, 40),
+    updatedAt: repo.updated_at || repo.pushed_at || '',
+    branch: clip(repo.default_branch, 80),
+    archived: Boolean(repo.archived),
+    ...extra
+  };
+}
+
 /** List repositories accessible through the signed-in user's GitHub App installations. */
 export async function choices(token) {
   const out = [];
@@ -42,13 +59,7 @@ export async function choices(token) {
           `/user/installations/${inst.id}/repositories?per_page=100&page=${q}`,
           token
         );
-        out.push(
-          ...repositories.map((r) => ({
-            id: r.id,
-            name: r.full_name,
-            installation: inst.id
-          }))
-        );
+        out.push(...repositories.map((r) => describeRepo(r, { installation: inst.id })));
         if (repositories.length < 100) break;
       }
     }
@@ -65,7 +76,7 @@ export async function oauthChoices(token) {
       `/user/repos?per_page=100&sort=updated&affiliation=owner,collaborator,organization_member&page=${p}`,
       token
     );
-    out.push(...repos.map((r) => ({ id: r.id, name: r.full_name, oauth: true })));
+    out.push(...repos.map((r) => describeRepo(r, { oauth: true })));
     if (repos.length < 100) break;
   }
   return out;
@@ -115,7 +126,7 @@ export async function cliChoices() {
       '--paginate',
       'user/repos?per_page=100&affiliation=owner,collaborator,organization_member',
       '--jq',
-      '.[]|[.id,.full_name]|@tsv'
+      '.[]|{id,full_name,private,description,language,updated_at,default_branch,archived}|@json'
     ],
     { maxBuffer: 8 << 20, timeout: 30000 }
   );
@@ -124,8 +135,8 @@ export async function cliChoices() {
     .split('\n')
     .filter(Boolean)
     .map((line) => {
-      const [id, name] = line.split('\t');
-      return { id: Number(id), name, cli: true };
+      const repo = JSON.parse(line);
+      return describeRepo({ ...repo, full_name: repo.full_name }, { cli: true });
     });
 }
 

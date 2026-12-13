@@ -39,8 +39,8 @@ const REVIEWED_MITIGATIONS = [
   },
   {
     file: 'extensions/vscode/extension.js',
-    checks: ['paths'],
-    rationale: 'Local IDE extension resolves workspace-configured guardianPath and checks relFile.startsWith("..") before constructing vscode.Uri.'
+    checks: ['paths', 'injection'],
+    rationale: 'Local IDE extension resolves a machine-scoped codeGuardian.guardianPath / nodePath setting, uses execFile (never a shell) with a fixed argv array, and checks relFile.startsWith("..") before constructing vscode.Uri.'
   }
 ];
 

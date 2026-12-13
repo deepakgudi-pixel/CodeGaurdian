@@ -98,6 +98,76 @@ const sessions = new Map();
 const workers = new Set();
 let app = loadSetting('github-app') || envApp;
 
+const RECENT_LIMIT = 8;
+const MAX_CANDIDATES = 60;
+
+/** Recently opened GitHub repositories and local folders, persisted in the encrypted vault. */
+function readRecent(kind) {
+  const value = loadSetting(`recent-${kind}`);
+  return Array.isArray(value)
+    ? value.filter((item) => typeof item === 'string' && item).slice(0, RECENT_LIMIT)
+    : [];
+}
+
+function pushRecent(kind, value) {
+  if (!value) return;
+  const next = [value, ...readRecent(kind).filter((item) => item !== value)].slice(0, RECENT_LIMIT);
+  storeSetting(`recent-${kind}`, next);
+}
+
+function forgetRecent(kind, value) {
+  storeSetting(`recent-${kind}`, readRecent(kind).filter((item) => item !== value));
+}
+
+/** Directories that commonly hold checkouts, scanned one level deep for `.git` folders. */
+function localRoots() {
+  const home = os.homedir();
+  return [
+    path.join(home, 'Documents'),
+    path.join(home, 'Projects'),
+    path.join(home, 'projects'),
+    path.join(home, 'code'),
+    path.join(home, 'dev'),
+    path.join(home, 'Developer'),
+    path.join(home, 'Desktop'),
+    home
+  ];
+}
+
+/** Discover local Git working trees so the folder picker does not require typing a path. */
+let candidateCache = { at: 0, value: [] };
+
+function discoverLocalRepos() {
+  if (Date.now() - candidateCache.at < 5000) return candidateCache.value;
+  const seen = new Set();
+  const found = [];
+  const scan = () => {
+    for (const root of localRoots()) {
+      let entries;
+      try {
+        entries = fs.readdirSync(root, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      for (const entry of entries) {
+        if (found.length >= MAX_CANDIDATES) return;
+        if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
+        const full = path.join(root, entry.name);
+        if (seen.has(full)) continue;
+        seen.add(full);
+        try {
+          if (fs.existsSync(path.join(full, '.git'))) found.push({ path: full, name: entry.name });
+        } catch {
+          // Unreadable directory: skip.
+        }
+      }
+    }
+  };
+  scan();
+  candidateCache = { at: Date.now(), value: found };
+  return found;
+}
+
 const defaultModelKey = () =>
   !hosted && process.env.GUARDIAN_SHARE_CODE === '1'
     ? (process.env.OPENROUTER_API_KEY || null)
@@ -125,6 +195,14 @@ function setSessionCookie(res, id) {
   res.setHeader(
     'Set-Cookie',
     `guardian=${id}; Path=/; HttpOnly; SameSite=Lax; Max-Age=28800${hosted ? '; Secure' : ''}`
+  );
+}
+
+/** Expire the session cookie so the browser drops it immediately on sign-out. */
+function clearSessionCookie(res) {
+  res.setHeader(
+    'Set-Cookie',
+    `guardian=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT${hosted ? '; Secure' : ''}`
   );
 }
 
@@ -473,6 +551,17 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (!isPost && url.pathname === '/state') {
+      const options = (session.options || []).map((repo) => ({
+        id: repo.id,
+        name: repo.name,
+        private: Boolean(repo.private),
+        description: repo.description || '',
+        language: repo.language || '',
+        updatedAt: repo.updatedAt || '',
+        archived: Boolean(repo.archived)
+      }));
+      const accessible = new Set(options.map((repo) => repo.name));
+      const recentLocal = hosted ? [] : readRecent('local').filter((folder) => fs.existsSync(folder));
       return json({
         ownerKey: Boolean(defaultModelKey()),
         local: !hosted,
@@ -481,8 +570,13 @@ const server = http.createServer(async (req, res) => {
         deviceFlow: Boolean(app?.client_id),
         appSlug: app?.slug || '',
         login: session.login,
-        options: (session.options || []).map(({ id, name }) => ({ id, name })),
+        platform: process.platform,
+        options,
+        recentRepos: options.length ? readRecent('repos').filter((name) => accessible.has(name)) : [],
+        recentLocal,
+        localCandidates: hosted ? [] : discoverLocalRepos(),
         active: session.active?.name,
+        activeLocal: session.active?.local ? session.active.folder : '',
         csrf: session.csrf,
         chatKey: Boolean(session.chatEnabled),
         eventError: session.eventError
@@ -725,7 +819,8 @@ const server = http.createServer(async (req, res) => {
 
     if (isPost && url.pathname === '/select') {
       await selectRepository(session, body.id);
-      return json({ opened: true });
+      pushRecent('repos', session.active?.name);
+      return json({ opened: true, active: session.active?.name || '' });
     }
 
     if (isPost && url.pathname === '/local') {
@@ -745,13 +840,24 @@ const server = http.createServer(async (req, res) => {
         throw fail('Enter an absolute Git folder path');
       }
       await startWorker(session, { local: true, folder, name: path.basename(folder) });
-      return json({ opened: true });
+      pushRecent('local', session.active?.folder || folder);
+      candidateCache = { at: 0, value: [] };
+      return json({ opened: true, active: session.active?.name || '' });
+    }
+
+    if (isPost && url.pathname === '/recent/forget') {
+      const kind = body.kind === 'local' ? 'local' : 'repos';
+      const value = String(body.value || '');
+      if (!value) throw fail('Nothing to forget');
+      forgetRecent(kind, value);
+      return json({});
     }
 
     if (isPost && url.pathname === '/logout') {
+      const hadSession = Boolean(session.login || session.active || session.worker);
       retireSession(sessionId, session);
-      setSessionCookie(res, '');
-      return json({});
+      clearSessionCookie(res);
+      return json({ ok: true, hadSession });
     }
 
     if (isPost && url.pathname === '/model') {
@@ -773,7 +879,11 @@ const server = http.createServer(async (req, res) => {
     if (!isPost && url.pathname === '/review') {
       const workerRes = await workerRequest(session, '/');
       const html = (await workerRes.text())
-        .replace('</main>', () => `${fs.readFileSync(path.resolve(here, '..', 'ui', 'chat-panel.html'), 'utf8')}</main>`)
+        .replace('</main>', () => {
+          const chatPanel = fs.readFileSync(path.resolve(here, '..', 'ui', 'chat-panel.html'), 'utf8');
+          const portalBar = fs.readFileSync(path.resolve(here, '..', 'ui', 'portal-bar.html'), 'utf8');
+          return `${chatPanel}${portalBar}</main>`;
+        })
         .replaceAll('__PORTAL_CSRF__', session.csrf)
         .replaceAll("'x-guardian-token':approvalToken", `'x-guardian-csrf':'${session.csrf}','x-guardian-token':approvalToken`);
       return res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(html);

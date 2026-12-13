@@ -362,6 +362,28 @@ test('portal local manifest works without GUARDIAN_WEBHOOK_URL and supports Clie
   assert.equal(state.app, true);
   assert.equal(state.deviceFlow, true);
   assert.equal(state.oauthRedirect, false);
+  assert.ok(Array.isArray(state.localCandidates));
+  assert.ok(Array.isArray(state.recentLocal));
+  assert.ok(Array.isArray(state.recentRepos));
+
+  // Sign-out is CSRF-protected, expires the cookie, and retires the session.
+  const logoutUrl = 'http://127.0.0.1:19440/logout';
+  const spoofed = await fetch(logoutUrl, {
+    method: 'POST',
+    headers: { cookie: cookie2, origin: 'http://127.0.0.1:19440', 'x-guardian-csrf': 'wrong', 'content-type': 'application/json' },
+    body: '{}'
+  });
+  assert.equal(spoofed.status, 403);
+
+  const signedOut = await fetch(logoutUrl, {
+    method: 'POST',
+    headers: { cookie: cookie2, origin: 'http://127.0.0.1:19440', 'x-guardian-csrf': state.csrf, 'content-type': 'application/json' },
+    body: '{}'
+  });
+  assert.equal(signedOut.status, 200);
+  assert.match(signedOut.headers.get('set-cookie'), /Max-Age=0/);
+  const stale = await fetch('http://127.0.0.1:19440/state', { headers: { cookie: cookie2 } });
+  assert.equal(stale.status, 401);
 });
 
 test('multi-turn repo-wide and file-scoped chat scrubs secrets and supplies MCP evidence', async () => {
@@ -946,6 +968,33 @@ test('configurable CI merge gate, policy validation, SARIF output, and CLI runne
   assert.equal(cleanGate.counts.high, 0);
 });
 
+test('--changed-only HEAD scans the working tree instead of an empty HEAD...HEAD diff', async (t) => {
+  const { runCiGate } = await import('../src/entry/ci.mjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'guardian-changed-'));
+  const repo = path.join(dir, 'repo');
+  fs.mkdirSync(repo);
+  t.after(() => {
+    delete process.env.GUARDIAN_REPO;
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  const runGit = (args) =>
+    execFileSync('git', ['-c', 'user.email=t@example.com', '-c', 'user.name=Test', ...args], { cwd: repo });
+  runGit(['init', '-q']);
+  fs.writeFileSync(path.join(repo, 'clean.js'), 'export const add = (a, b) => a + b;\n');
+  runGit(['add', '.']);
+  runGit(['commit', '-q', '-m', 'initial']);
+
+  // A brand-new uncommitted file must be visible to a `--changed-only HEAD` scan.
+  fs.writeFileSync(path.join(repo, 'leak.mjs'), 'export const apiKey = "sk-live-9f8e7d6c5b4a3210ffee";\n');
+  const gate = await runCiGate([repo, '--changed-only', 'HEAD', '--quiet']);
+  assert.ok(
+    gate.findings.some((finding) => finding.file === 'leak.mjs' && finding.check === 'secrets'),
+    'changed-only HEAD should include the new untracked file'
+  );
+  assert.equal(gate.passed, false);
+});
+
 test('team collaboration (assign/comment) and SHA-256 tamper-evident audit log', async () => {
   const { Insights } = await import('../src/analysis/insights.mjs');
   const db = new DatabaseSync(':memory:');
@@ -994,6 +1043,21 @@ test('VS Code extension diagnostic mapping and safe non-shell CLI argument build
   assert.equal(grouped.get('src/a.js').length, 1);
   assert.equal(grouped.get('src/a.js')[0].lineIdx, 3);
   assert.equal(grouped.get('src/a.js')[0].severityLevel, 0);
+
+  // Editor diagnostics stay on security checks and skip fixture paths on workspace scans.
+  const filtered = ext.filterEditorFindings([
+    { file: 'src/a.js', check: 'injection', severity: 'high' },
+    { file: 'src/a.js', check: 'duplication', severity: 'low' },
+    { file: 'test/x.test.mjs', check: 'secrets', severity: 'high' },
+    { file: 'eval/y.mjs', check: 'secrets', severity: 'high' },
+    { file: 'src/b.test.mjs', check: 'secrets', severity: 'high' }
+  ]);
+  assert.deepEqual(filtered.map((f) => `${f.file}:${f.check}`), ['src/a.js:injection']);
+  assert.equal(
+    ext.filterEditorFindings([{ file: 'test/x.test.mjs', check: 'secrets' }], { ignorePaths: false }).length,
+    1
+  );
+  assert.equal(ext.resolveNodeBinary('/definitely/not/a/node'), 'node');
 
   const ciScript = ext.resolveCiScript('', fromRoot(''));
   assert.ok(ciScript.endsWith(path.join('src', 'entry', 'ci.mjs')));

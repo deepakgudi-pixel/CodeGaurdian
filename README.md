@@ -100,6 +100,7 @@ The setting `1` also requests AI review on initial and expanded local scans. Lea
 │   └── ui/              # Console, workspace, landing, and chat drawer HTML views
 ├── eval/                # Accuracy harnesses, synthetic cases, Mozilla baseline, 10k and 100k file benchmarks
 ├── test/                # Automated integration & detection test suite
+├── scripts/             # Git pre-commit gate and hook installer
 ├── config/              # Example trusted policy and evaluation corpus schemas
 ├── docs/                # README showcase screenshots
 └── workflow/            # GitHub Actions CI workflow
@@ -141,11 +142,12 @@ npm start
 ```
 
 Open **`http://127.0.0.1:4318`** to:
-- **Open any local Git folder** via the macOS folder picker or by pasting a folder path (Guardian checks for changes about every 1.2 seconds).
-- **Sign in with GitHub**:
+- **Open any local Git folder** — repositories on this computer are discovered automatically, recent folders are remembered, and the macOS folder picker or a pasted path still work (Guardian checks for changes about every 1.2 seconds).
+- **Sign in with GitHub** — then filter the repository list by name, owner or language and open one with a single click; private/public badges, language and last-updated time are shown inline, and recent repositories are pinned to the top:
   - **1-click local GitHub App** (defaults to an inactive webhook locally — no `ngrok` or `GUARDIAN_WEBHOOK_URL` required).
   - **GitHub Device Flow** (`GUARDIAN_GITHUB_CLIENT_ID` or paste a Client ID in the UI — zero client secret or callback URL required).
   - **GitHub CLI (`gh`)** snapshot mode for instant read-only access using your existing `gh` login.
+- **Sign out** from the workspace footer or the floating bar in the review console. Signing out stops the review worker, expires the session cookie, and returns you to a clean workspace.
 - **Open Guardian AI** to [connect OpenRouter](#openrouter-and-automatic-review) or ask about a selected finding.
 
 ### 3. Direct single-repo watcher
@@ -153,6 +155,34 @@ Open **`http://127.0.0.1:4318`** to:
 ```sh
 npm run watch -- "/absolute/path/to/repository"
 ```
+
+---
+
+## Gate before you commit
+
+Stop a regression before it reaches the remote, without blocking work you did not touch.
+
+```sh
+npm run hooks:install      # writes .git/hooks/pre-commit
+npm run gate:precommit     # dry-run the same check manually
+npm run gate:precommit -- --all  # full-repository strict scan
+```
+
+The hook scans the files staged in the current commit and prints findings with severity, check name, `file:line`, and a suggested fix. It is a **ratchet**: existing debt stays grandfathered through a local baseline at `.guardian-data/precommit-baseline.json`, so only **new** high-severity findings block the commit. A clean commit costs roughly half a second.
+
+```text
+✗ Code Guardian · 88/100 · blocked (1 high, 0 medium, 0 low)
+  HIGH   secrets        src/config.mjs:1
+         Possible hard-coded credential
+         ↳ Remove the literal, rotate the credential and use secret storage.
+  ! New high-severity findings (1) introduced relative to baseline
+
+  Fix the issue, or bypass this one commit with: git commit --no-verify
+```
+
+Set `GUARDIAN_PRECOMMIT=off` to disable the hook, or `git commit --no-verify` for a single commit. Point the hook at a stricter policy with `GUARDIAN_POLICY=/path/to/gate-policy.json` (or `config/gate-policy.json`). An existing `pre-commit` hook is preserved and still runs first.
+
+> **`--changed-only HEAD` is safe now.** It previously compared `HEAD...HEAD`, which is always empty, so a local hook built on it would report a perfect score while scanning nothing. Changed-file resolution now compares the index and working tree against `HEAD` and includes untracked files. The three-dot form is still used for pull requests (`origin/main...HEAD`).
 
 ---
 
@@ -231,13 +261,14 @@ Set `severity` to a map of check names (including `model`) to `low`, `medium` or
 
 ## VS Code
 
-Install the [VSIX](extensions/code-guardian.vsix) through **Extensions → Install from VSIX** and set `codeGuardian.guardianPath` in user settings to your trusted Guardian installation. The [extension](extensions/vscode/README.md) adds save diagnostics and a workspace gate command. The browser watcher works independently.
+The [extension](extensions/vscode/README.md) adds inline security findings on save, a status-bar gate, and a link to the review console. It does not bundle the scanner: install Code Guardian, then set `codeGuardian.guardianPath` to that folder (the one containing `src/entry/ci.mjs`) and optionally `codeGuardian.nodePath`. Package it with `cd extensions/vscode && npm run package`; `*.vsix` is a build artifact and is not committed. The browser watcher works independently.
 
 ## Verification
 
 ```sh
-npm run check   # Syntax-checks all .mjs modules in src/, eval/, and test/
+npm run check   # Syntax-checks all .mjs modules in src/, eval/, test/, extensions/ and scripts/
 npm test        # Runs integration and detection regression tests
+npm run gate:precommit  # Runs the pre-commit gate on staged files
 npm run benchmark  # Times snapshot collection in a temporary 10,000-file Git repository
 ```
 
@@ -248,6 +279,8 @@ The test suite spawns real stdio MCP client/server processes, temporary Git repo
 4. Full local watcher → patch approval → staleness (`409`) → revert → commit → GitHub push/PR → minimized hosted delivery pipeline.
 5. Zero-tunnel local GitHub App manifest generation (`active: false`) and `GUARDIAN_GITHUB_CLIENT_ID` Device Flow state.
 6. Multi-turn repository-wide and file-scoped chat with secret scrubbing and MCP source citations.
+7. `--changed-only HEAD` resolving working-tree and untracked changes instead of an empty `HEAD...HEAD` diff.
+8. VS Code editor filtering (security checks only, fixture paths skipped) and portal sign-out with CSRF enforcement, cookie expiry and session invalidation.
 
 ### Interpreting detection and performance tests
 
