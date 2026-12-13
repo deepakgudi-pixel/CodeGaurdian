@@ -1210,3 +1210,31 @@ test('web scope skips unsupported repositories and isolates web files in mixed p
   fs.writeFileSync(path.join(dir,'app.ts'),'const n = 1;   ');
   assert.deepEqual((await scan()).findings.map(f=>f.file),['app.ts']);
 });
+
+test('AI chat uses app OpenRouter configuration without prompting users for API keys', () => {
+  const panel = fs.readFileSync(fromRoot('src/ui/chat-panel.html'), 'utf8');
+  assert.doesNotMatch(panel, /<input[^>]+(chatKey|api.?key|password)/i);
+  assert.doesNotMatch(panel, /OpenRouter API key/i);
+  const demo = fs.readFileSync(fromRoot('src/entry/demo.mjs'), 'utf8');
+  assert.doesNotMatch(demo, /GUARDIAN_NO_DOTENV|GUARDIAN_SHARE_CODE/);
+});
+
+test('OpenRouter chat retries once when free router emits only empty or reasoning chunks', async t => {
+  const { streamAnswer } = await import('../src/ai/chat.mjs');
+  const events = [];
+  let calls = 0;
+
+  t.mock.method(global, 'fetch', async (_url, opts) => {
+    calls++;
+    const body = JSON.parse(opts.body);
+    assert.deepEqual(body.reasoning, { effort: 'low', exclude: true });
+    const streamBody = calls === 1
+      ? 'data: {"choices":[{"delta":{"content":"","reasoning":"thinking"}}]}\n\ndata: [DONE]\n\n'
+      : 'data: {"model":"liquid/lfm-3-1.7b:free","choices":[{"delta":{"content":"Repository summary ready."}}]}\n\ndata: [DONE]\n\n';
+    return new Response(streamBody);
+  });
+
+  await streamAnswer({ question: 'Summarize', key: 'router-key' }, async () => [], (name, payload) => events.push([name, payload]));
+  assert.equal(calls, 2);
+  assert.ok(events.some(([name, payload]) => name === 'token' && payload.text === 'Repository summary ready.'));
+});

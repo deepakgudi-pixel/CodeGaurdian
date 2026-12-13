@@ -70,7 +70,7 @@ GUARDIAN_AUTO_AI_SCAN=saves
 
 With `saves`, the initial snapshot runs static checks. Later edits queue AI review of changed files after static results are available. A slow provider leaves the watcher free to process further saves. The console shows pending and completed reviews and records provider failures in the run notes.
 
-The setting `1` also requests AI review on initial and expanded local scans. Leave the setting unset for on-demand AI. You can also connect a session key through **Ask AI**. Redaction is best effort. Review excerpts, diffs and tool results may contain private information and consume provider quota. Approving a patch remains a separate action.
+The setting `1` also requests AI review on initial and expanded local scans. Leave the setting unset for on-demand AI. AI chat and remediation run automatically using the app's configured `.env` OpenRouter key without prompting users for API keys. Redaction is best effort. Review excerpts, diffs and tool results may contain private information and consume provider quota. Approving a patch remains a separate action.
 
 ## Other ways to connect
 

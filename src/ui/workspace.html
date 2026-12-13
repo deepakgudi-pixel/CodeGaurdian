@@ -251,7 +251,7 @@
     team.disabled=generate.disabled;
     controls.append(generate,team);
     if(state.aiEnabled)panel.append(sub('Agent review uses up to six OpenRouter requests. The planner sets a strategy, the reviewer delegates fixes and can request one revision.'));
-    panel.append(controls,el('p',state.aiEnabled?'Choose up to six files. '+state.provider+' receives a redacted excerpt for each selected line. Approve edits individually.':'Connect OpenRouter in AI Chat to generate plans.'));
+    panel.append(controls,el('p',state.aiEnabled?'Choose up to six files. '+state.provider+' receives a redacted excerpt for each selected line. Approve edits individually.':'Configure OPENROUTER_API_KEY and GUARDIAN_SHARE_CODE=1 on the app to generate remediation plans.'));
     const list=el('div','','rows');
     list.style.maxHeight='230px';
     for(const f of choices){

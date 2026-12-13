@@ -46,8 +46,7 @@ console.log('Synthetic repository:', repo);
 const app = spawn(
   process.execPath,
   [fileURLToPath(new URL('app.mjs', import.meta.url)), repo],
-  { stdio: 'inherit', env:{PATH:process.env.PATH,HOME:process.env.HOME,PORT:process.env.PORT||'4317',
-      GUARDIAN_NO_DOTENV:'1',GUARDIAN_AUTO_AI_SCAN:'0',GUARDIAN_SHARE_CODE:'0'} }
+  { stdio: 'inherit', env: { PATH: process.env.PATH, HOME: process.env.HOME, PORT: process.env.PORT || '4317', GUARDIAN_AUTO_AI_SCAN: '0' } }
 );
 
 for (const signal of ['SIGTERM', 'SIGINT']) {

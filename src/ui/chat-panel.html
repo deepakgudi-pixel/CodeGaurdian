@@ -32,10 +32,9 @@
     <div id="ai-messages" class="ai-messages" role="log" aria-live="polite"></div>
 
     <form id="chat-form" class="ai-composer">
-      <div id="key-fallback" class="key-fallback" hidden>
-        <label for="chatKey" class="visually-hidden">API key</label>
-        <input type="password" id="chatKey" placeholder="OpenRouter API key" autocomplete="off" spellcheck="false" autocapitalize="none">
-        <button type="button" id="useKey" class="btn-primary" style="min-height:34px;padding:5px 12px">Connect</button>
+      <div id="ai-connect-bar" class="key-fallback" hidden>
+        <span style="flex:1;align-self:center;font-size:12.5px;color:var(--text-muted)">Enable app-managed OpenRouter AI for this session.</span>
+        <button type="button" id="useKey" class="btn-primary" style="min-height:34px;padding:5px 12px">Enable AI</button>
       </div>
 
       <div class="context-bar">
@@ -97,14 +96,14 @@
     return d;
   }
 
-  function syncAiState(isConn,auto){
+  function syncAiState(isConn,auto,hostAi){
     const connected=!!isConn;
     e('auto-review').textContent=auto?'AI review on save':connected?'On-demand AI':'OpenRouter · openrouter/free';
     e('drawer-model').textContent=provider;
     e('chat-ai-pill').textContent=provider;
     e('chat-ai-pill').hidden=!connected;
     e('drawer-model').hidden=!connected;
-    e('key-fallback').hidden=connected;
+    e('ai-connect-bar').hidden=connected||!hostAi;
   }
 
   function syncPin(){
@@ -520,13 +519,12 @@
   }
   e('useKey').onclick=async()=>{
     const btn=e('useKey');
-    if(!confirm('Share review excerpts and chat context with OpenRouter? Automatic review may send saved files and use your quota.'))return;
+    if(!confirm('Share review excerpts and chat context with OpenRouter?'))return;
     btn.disabled=true;
     try{
-      const r=await postJson('/model',{key:e('chatKey').value.trim()||undefined,consent:true});
-      e('chatKey').value='';
+      const r=await postJson('/model',{consent:true});
       provider=r.label;
-      syncAiState(r.connected,r.autoReview);
+      syncAiState(r.connected,r.autoReview,true);
       notify('Connected to '+provider);
       window.refresh?.();
     }catch(err){notify(err.message)}finally{btn.disabled=false}
@@ -536,7 +534,7 @@
     renderEmptyState();
     const d=await (await fetch('/api')).json();
     provider=d.provider||'OpenRouter';
-    syncAiState(d.provider,d.autoReview);
+    syncAiState(d.provider,d.autoReview,d.hostAi);
     if(d.repo){
       e('chat-repo').hidden=false;e('chat-repo').textContent='⌘ '+d.repo;
       e('drawer-repo').hidden=false;e('drawer-repo').textContent='⌘ '+d.repo;

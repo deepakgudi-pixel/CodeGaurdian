@@ -122,6 +122,74 @@ function buildMessages({ question, messages, evidence, level }) {
   ];
 }
 
+async function readApiError(response) {
+  let detail = '';
+  try {
+    const errBody = await response.json();
+    if (errBody?.error?.message) detail = `: ${errBody.error.message}`;
+  } catch {
+    // Non-JSON error bodies still report the HTTP status code below.
+    if (response.statusText) detail = `: ${response.statusText}`;
+  }
+  return Error(`${modelLabel()} unavailable (${response.status})${detail}`);
+}
+
+const chatPayload = (messages, stream) => ({
+  max_tokens: 4096,
+  reasoning: { effort: 'low', exclude: true },
+  ...(stream ? { stream: true } : {}),
+  messages
+});
+
+async function consumeChatStream(response, sendEvent) {
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let modelName = modelLabel();
+  let emittedContent = false;
+
+  const processLine = (rawLine) => {
+    const lineStr = rawLine.trim();
+    if (!lineStr.startsWith('data:')) return;
+    const dataStr = lineStr.slice(5).trim();
+    if (dataStr === '[DONE]') return;
+
+    let chunk;
+    try {
+      chunk = JSON.parse(dataStr);
+    } catch {
+      // Ignore partial or keepalive SSE comments.
+      return;
+    }
+
+    if (chunk?.error?.message) throw Error(chunk.error.message);
+    if (chunk.model) modelName = chunk.model;
+    const choice = chunk.choices?.[0];
+    const text = choice?.delta?.content ?? choice?.message?.content ?? '';
+    if (text) {
+      emittedContent = true;
+      sendEvent('token', { text: scrub(text) });
+    }
+  };
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+
+    let newlineIndex;
+    while ((newlineIndex = buffer.indexOf('\n')) !== -1) {
+      const lineStr = buffer.slice(0, newlineIndex);
+      buffer = buffer.slice(newlineIndex + 1);
+      processLine(lineStr);
+    }
+  }
+  buffer += decoder.decode();
+  if (buffer.trim()) processLine(buffer);
+
+  return { emittedContent, modelName };
+}
+
 /** Non-streaming JSON response (also supports MCP-only fallback when no key is connected). */
 export async function answer({ file = '', line = 1, question, messages = [], allFiles = [], findings = [], key, level, architecture }, call) {
   const evidence = await gatherEvidence({ file, line, allFiles, findings, architecture }, call);
@@ -131,26 +199,15 @@ export async function answer({ file = '', line = 1, question, messages = [], all
     const primary = evidence.sources[0] || { lines: [], history: '' };
     return {
       answer:
-        'Source context retrieved through MCP. Connect OpenRouter to enable AI synthesis.',
+        'Source context retrieved through MCP. Configure OPENROUTER_API_KEY and GUARDIAN_SHARE_CODE=1 in .env on the app to enable AI synthesis.',
       sources: evidence.sources,
       lines: primary.lines || [],
       history: primary.history || ''
     };
   }
 
-  const response = await completion({
-      max_tokens: 2048,
-      messages: chatMessages
-  }, key, 60000);
-
-  if (!response.ok) {
-    let detail = '';
-    try {
-      const errBody = await response.json();
-      if (errBody?.error?.message) detail = `: ${errBody.error.message}`;
-    } catch {}
-    throw Error(`${modelLabel()} unavailable (${response.status})${detail}`);
-  }
+  const response = await completion(chatPayload(chatMessages, false), key, 60000);
+  if (!response.ok) throw await readApiError(response);
 
   const payload = await response.json();
   const msg = payload.choices?.[0]?.message;
@@ -174,7 +231,7 @@ export async function streamAnswer({ file = '', line = 1, question, messages = [
   const chatMessages = buildMessages({ question, messages, evidence, level });
   if (!hasChatProvider(key)) {
     sendEvent('token', {
-      text: 'Source context retrieved through MCP. Connect OpenRouter to enable AI responses.'
+      text: 'Source context retrieved through MCP. Configure OPENROUTER_API_KEY and GUARDIAN_SHARE_CODE=1 in .env on the app to enable AI responses.'
     });
     sendEvent('done', { model: 'mcp-only' });
     return;
@@ -182,57 +239,17 @@ export async function streamAnswer({ file = '', line = 1, question, messages = [
 
   sendEvent('status', { text: 'Thinking with ' + modelLabel() + '…' });
 
-  const response = await completion({
-      max_tokens: 2048,
-      stream: true,
-      messages: chatMessages
-  }, key, 60000);
+  // Retry once if the auto-routed free model finishes without emitting visible text.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const response = await completion(chatPayload(chatMessages, true), key, 60000);
+    if (!response.ok || !response.body) throw await readApiError(response);
 
-  if (!response.ok || !response.body) {
-    let detail = '';
-    try {
-      const errBody = await response.json();
-      if (errBody?.error?.message) detail = `: ${errBody.error.message}`;
-    } catch {}
-    throw Error(`${modelLabel()} unavailable (${response.status})${detail}`);
-  }
-
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = '';
-  let modelName = modelLabel();
-  let emittedContent = false;
-
-
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-
-    let newlineIndex;
-    while ((newlineIndex = buffer.indexOf('\n')) !== -1) {
-      const lineStr = buffer.slice(0, newlineIndex).trim();
-      buffer = buffer.slice(newlineIndex + 1);
-      if (!lineStr.startsWith('data:')) continue;
-      const dataStr = lineStr.slice(5).trim();
-      if (dataStr === '[DONE]') continue;
-
-      try {
-        const chunk = JSON.parse(dataStr);
-        if (chunk.model) modelName = chunk.model;
-        const delta = chunk.choices?.[0]?.delta;
-        if (delta?.content) {
-          emittedContent = true;
-          sendEvent('token', { text: scrub(delta.content) });
-
-        }
-      } catch {
-        // Ignore partial or keepalive SSE comments.
-      }
+    const { emittedContent, modelName } = await consumeChatStream(response, sendEvent);
+    if (emittedContent) {
+      sendEvent('done', { model: modelName });
+      return;
     }
   }
 
-  if (!emittedContent) throw Error('No response from the model');
-
-  sendEvent('done', { model: modelName });
+  throw Error('No response from the model');
 }

@@ -531,6 +531,7 @@ async function handle(req,res) {
         audit: insights.auditTrail(80),
         auditVerification: insights.verifyAuditChain(),
         provider: aiReady ? modelLabel() : '',
+        hostAi: !process.env.GUARDIAN_REMOTE && Boolean(process.env.OPENROUTER_API_KEY),
         autoReview: autoReviewEnabled(),
         advisoryStatus,
         policyEnabled: Boolean(process.env.GUARDIAN_POLICY),
