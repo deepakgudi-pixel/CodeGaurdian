@@ -1,3 +1,4 @@
+import { webFile } from '../analysis/web-scope.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -37,7 +38,7 @@ export const digest = (source) =>
  * Safely read a tracked or unignored UTF-8 text file inside the repository root.
  * Rejects path traversal, `.git` internals, symlinks, binary files, and oversized files.
  */
-export const lockFile = file => /(?:^|\/)(?:package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|go\.sum|Pipfile\.lock|poetry\.lock|uv\.lock)$/.test(file);
+export const lockFile = file => /(?:^|\/)(?:package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml)$/.test(file);
 export const read = file => boundedRead(file, MAX_FILE_BYTES);
 // Large lockfiles are for hashing and dependency matching only. MCP excerpts and edits stay bounded.
 export const readForReview = file => boundedRead(file, lockFile(file) ? 8 * 1024 * 1024 : MAX_FILE_BYTES);
@@ -47,6 +48,7 @@ function boundedRead(file, limit) {
   const segments = file.split(/[\\/]/);
 
   if (
+    !webFile(file) ||
     segments.some((part) => part === '.git' || part === '..') ||
     !resolved.startsWith(root + path.sep) ||
     fs.realpathSync(resolved) !== resolved
@@ -72,7 +74,7 @@ function boundedRead(file, limit) {
 export function files() {
   return git('ls-files', '--cached', '--others', '--exclude-standard', '-z')
     .split('\0')
-    .filter(Boolean);
+    .filter(webFile);
 }
 
 /** Return the current HEAD SHA, or an empty string for an unborn repository. */

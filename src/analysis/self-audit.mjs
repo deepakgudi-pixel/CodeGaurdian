@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { ModuleGraph, scriptFile } from './flow.mjs';
 import { plugins, moduleInfo } from './checks.mjs';
 
-const SECURITY_CHECKS = new Set(['injection', 'paths', 'dom', 'secrets', 'network', 'dependencies']);
+const SECURITY_CHECKS = new Set(['injection', 'paths', 'xss', 'secrets', 'network', 'dependencies']);
 
 const REVIEWED_MITIGATIONS = [
   {

@@ -15,8 +15,6 @@
   </div>
 </section>
 
-<button type="button" id="ai-fab" class="ai-fab" aria-haspopup="dialog" aria-controls="ai-drawer">✦ Ask AI</button>
-
 <dialog id="ai-drawer" class="ai-drawer" aria-labelledby="ai-drawer-title">
   <div class="ai-sheet">
     <header class="ai-head">
@@ -488,7 +486,7 @@
   window.openGuardianChat=openDrawer;
 
   e('open-chat-bar').onclick=()=>openDrawer();
-  e('ai-fab').onclick=()=>openDrawer();
+
   e('ai-close').onclick=()=>drawer.close();
   drawer.addEventListener('click',ev=>{if(ev.target===drawer)drawer.close()});
   e('ai-clear').onclick=()=>{history=[];renderEmptyState();input.focus()};

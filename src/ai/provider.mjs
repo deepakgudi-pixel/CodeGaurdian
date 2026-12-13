@@ -27,13 +27,13 @@ export const audience = level => level === 'beginner'
   ? 'Explain for a beginner. Define technical terms and use a short example.'
   : 'Explain for an experienced engineer. Be concise about evidence, tradeoffs and verification.';
 
-export async function completion(body,key,timeout=45000) {
+export async function completion(body,key,timeout=45000,signal) {
   const effectiveKey=activeProviderKey(key);
   if (!effectiveKey) throw Error('Connect an OpenRouter key first');
   const headers={'Content-Type':'application/json'};
   if (effectiveKey) headers.Authorization='Bearer '+effectiveKey;
   const response=await fetch('https://openrouter.ai/api/v1/chat/completions',{
-    method:'POST',headers,redirect:'error',signal:AbortSignal.timeout(timeout),
+    method:'POST',headers,redirect:'error',signal:signal ? AbortSignal.any([signal,AbortSignal.timeout(timeout)]) : AbortSignal.timeout(timeout),
     body:JSON.stringify({...body,model:'openrouter/free'})
   });
   if ([401,403].includes(response.status)) throw Error(modelLabel()+' authentication failed. Check your key.');

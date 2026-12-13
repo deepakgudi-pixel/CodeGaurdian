@@ -1,4 +1,4 @@
-import { ModuleGraph, summarize, pythonInfo, goInfo, UNKNOWN, SANITIZED, SAFE } from './flow.mjs';
+import { ModuleGraph, summarize, UNKNOWN, SANITIZED, SAFE } from './flow.mjs';
 import { runScopedFlow } from './scope-flow.mjs';
 import { dependencyFindings } from './dependencies.mjs';
 import Parser from 'web-tree-sitter';
@@ -8,17 +8,15 @@ const require = createRequire(import.meta.url);
 await Parser.init();
 
 const grammars = {
-  py: 'python',
-  java: 'java', rs: 'rust', cs: 'c_sharp', c: 'c', cpp: 'cpp', cc: 'cpp', cxx: 'cpp',
-  kt: 'kotlin', php: 'php', bash: 'bash',
   js: 'javascript',
   mjs: 'javascript',
   cjs: 'javascript',
   htm: 'html',
   jsx: 'javascript',
   ts: 'typescript',
+  mts: 'typescript',
+  cts: 'typescript',
   tsx: 'tsx',
-  go: 'go',
   html: 'html',
   css: 'css'
 };
@@ -36,6 +34,7 @@ const LARGE_BODY_NODES = new Set([
 ]);
 
 export async function parse(lang, source) {
+  if (!Object.values(grammars).includes(lang)) throw Error('Unsupported web grammar');
   if (!parsers.has(lang)) {
     const parser = new Parser();
     const wasmPath = require.resolve(`tree-sitter-wasms/out/tree-sitter-${lang}.wasm`);
@@ -139,7 +138,7 @@ function unwrapTs(node, depth = 0) {
   return cur;
 }
 
-// Fold a small, bounded set of literal operations across JS, TS, Python, and Go.
+// Fold a small, bounded set of literal operations in JavaScript and TypeScript.
 function constantText(node, depth = 0) {
   if (!node || depth > 12 || node.hasError()) return;
   if (['number', 'integer', 'float', 'int_literal', 'float_literal', 'true', 'false', 'null', 'none', 'nil'].includes(node.type)) {
@@ -220,11 +219,7 @@ export async function moduleInfo(file, source, htmlPolicy = {}) {
   const tree = await safeParse(lang, source);
   if (!tree) return { bindings: new Map(), exports: new Set(), imports: [] };
   try {
-    const info = lang === 'python'
-      ? pythonInfo(tree.rootNode, inertLiteral)
-      : lang === 'go'
-        ? goInfo(tree.rootNode, inertLiteral)
-        : summarize(tree.rootNode, inertLiteral, htmlPolicy);
+    const info = summarize(tree.rootNode, inertLiteral, htmlPolicy);
     return { bindings: info.bindings, exports: info.exports, imports: info.imports };
   } finally {
     tree.delete();
@@ -243,133 +238,6 @@ function deduplicate(rows) {
 
 async function domFindings(file, source, { graph = new ModuleGraph(), offset = 0, htmlPolicy = {} } = {}) {
   const lang = grammars[file.split('.').pop().toLowerCase()];
-  if (lang === 'go') {
-    if (!/template\.(?:HTML|HTMLAttr|JS|JSStr|URL|CSS|Srcset)\s*\(|http\.ResponseWriter|\.Write\s*\(|fmt\.Fprintf\s*\(|io\.WriteString\s*\(/.test(source)) return [];
-    const tree = await parse('go', source);
-    const findings = [];
-    try {
-      const info = goInfo(tree.rootNode, inertLiteral);
-      const rwNames = new Set();
-      for (const pd of tree.rootNode.descendantsOfType('parameter_declaration')) {
-        if (/\bhttp\.ResponseWriter\b/.test(pd.text)) {
-          for (const id of pd.namedChildren) {
-            if (id.type === 'identifier') rwNames.add(id.text);
-          }
-        }
-      }
-      runScopedFlow({
-        lang: 'go',
-        root: tree.rootNode,
-        info,
-        inert: inertLiteral,
-        onNode(node, ctx) {
-          if (node.type !== 'call_expression') return;
-          const fn = node.childForFieldName('function');
-          const fnText = fn?.text || '';
-          const args = node.childForFieldName('arguments')?.namedChildren || [];
-          if (/^template\.(?:HTML|HTMLAttr|JS|JSStr|URL|CSS|Srcset)$/.test(fnText)) {
-            const ref = ctx.env.get('template');
-            if (ref && ref.from !== 'html/template') return;
-            const arg = args[0];
-            if (!arg) return;
-            const resolved = graph.resolve(file, { ...info, bindings: ctx.env }, ctx.eval(arg), 0, { remaining: 512 }, 'html');
-            if (['literal', 'sanitized'].includes(resolved.kind)) return;
-            findings.push([
-              node.startPosition.row + 1,
-              'high',
-              'HTML template helper may receive untrusted input' + (resolved.origin ? ' from ' + resolved.origin : ''),
-              'Rely on html/template auto-escaping or sanitize before casting to template.HTML.'
-            ]);
-            return;
-          }
-          let writerPayloads = null;
-          let isFprintf = false;
-          if (fn?.type === 'selector_expression' && fn.childForFieldName('field')?.text === 'Write' &&
-              rwNames.has(fn.childForFieldName('operand')?.text) && args[0]) {
-            writerPayloads = [args[0]];
-          } else if (fnText === 'io.WriteString' && args.length >= 2 && rwNames.has(args[0]?.text)) {
-            writerPayloads = [args[1]];
-          } else if (fnText === 'fmt.Fprintf' && args.length >= 2 && rwNames.has(args[0]?.text)) {
-            writerPayloads = args.slice(1);
-            isFprintf = true;
-          }
-          if (writerPayloads) {
-            const unsafe = writerPayloads.map(p => ({ p, r: graph.resolve(file, { ...info, bindings: ctx.env }, ctx.eval(p), 0, { remaining: 512 }, 'html') }))
-              .find(({ p, r }) => r.kind !== 'literal' && r.kind !== 'sanitized' &&
-                (r.kind === 'input' || r.fromParam || (isFprintf && writerPayloads.length >= 2) || /fmt\.Sprintf|\+/.test(p.text)));
-            if (unsafe) {
-              findings.push([
-                node.startPosition.row + 1,
-                'high',
-                'HTML sink may receive untrusted input' + (unsafe.r.origin ? ' from ' + unsafe.r.origin : ''),
-                'Use html/template escaping instead of writing raw unescaped output to http.ResponseWriter.'
-              ]);
-            }
-          }
-        }
-      });
-      return deduplicate(findings);
-    } finally {
-      tree.delete();
-    }
-  }
-
-  if (lang === 'python') {
-    if (!/\b(?:render_template_string|make_response|HttpResponse|Markup)\s*\(|<\s*(?:script|a\b|iframe|div|span|h[1-6]|p\b|body|html|svg|form|input|img)\b/i.test(source)) return [];
-    const tree = await parse('python', source);
-    const findings = [];
-    const PY_HTML_TAG_RE = /<\s*(?:script|a\b|iframe|div|span|h[1-6]|p\b|body|html|svg|form|input|img)\b/i;
-    try {
-      const info = pythonInfo(tree.rootNode, inertLiteral);
-      runScopedFlow({
-        lang: 'python',
-        root: tree.rootNode,
-        info,
-        inert: inertLiteral,
-        onNode(node, ctx) {
-          if (node.type === 'call') {
-            const fnText = node.childForFieldName('function')?.text || '';
-            const args = (node.childForFieldName('arguments')?.namedChildren || []).filter(a => a.type !== 'comment');
-            if (/^(?:(?:flask\.)?(?:render_template_string|make_response)|(?:django\.http\.)?HttpResponse|(?:markupsafe\.)?Markup)$/.test(fnText) && args[0]) {
-              const payload = args[0].type === 'keyword_argument' ? args[0].childForFieldName('value') : args[0];
-              const resolved = graph.resolve(file, { ...info, bindings: ctx.env }, ctx.eval(payload), 0, { remaining: 512 }, 'html');
-              if (resolved.kind === 'literal' || (resolved.kind === 'sanitized' && (!resolved.domain || resolved.domain === 'html'))) return;
-              if (resolved.kind === 'input' || resolved.fromParam || /render_template_string|Markup/.test(fnText) || /<|fmt|\+|%|format|f["']/.test(payload.text)) {
-                findings.push([
-                  node.startPosition.row + 1,
-                  'high',
-                  'HTML sink may receive untrusted input' + (resolved.origin ? ' from ' + resolved.origin : ''),
-                  'Use auto-escaped templates or escape untrusted values before rendering HTML.'
-                ]);
-              }
-              return;
-            }
-            if (node.childForFieldName('function')?.type === 'attribute' &&
-                node.childForFieldName('function')?.childForFieldName('attribute')?.text === 'format') {
-              const tmpl = node.childForFieldName('function').childForFieldName('object');
-              if (tmpl && PY_HTML_TAG_RE.test(tmpl.text)) {
-                const bad = args.map(a => graph.resolve(file, { ...info, bindings: ctx.env }, ctx.eval(a.type === 'keyword_argument' ? a.childForFieldName('value') : a), 0, { remaining: 512 }, 'html'))
-                  .find(r => r.kind === 'input' || r.fromParam);
-                if (bad) {
-                  findings.push([node.startPosition.row + 1, 'high', 'HTML markup formatted with untrusted input' + (bad.origin ? ' from ' + bad.origin : ''), 'Use auto-escaped templates or html.escape().']);
-                }
-              }
-            }
-          } else if ((node.type === 'binary_operator' && !['binary_operator'].includes(node.parent?.type)) ||
-              (node.type === 'string' && node.descendantsOfType('interpolation').length)) {
-            if (!PY_HTML_TAG_RE.test(node.text)) return;
-            const resolved = graph.resolve(file, { ...info, bindings: ctx.env }, ctx.eval(node), 0, { remaining: 512 }, 'html');
-            if (resolved.kind === 'input' || resolved.fromParam) {
-              findings.push([node.startPosition.row + 1, 'high', 'HTML markup formatted with untrusted input' + (resolved.origin ? ' from ' + resolved.origin : ''), 'Use auto-escaped templates or html.escape().']);
-            }
-          }
-        }
-      });
-      return deduplicate(findings);
-    } finally {
-      tree.delete();
-    }
-  }
 
   if (!['javascript', 'typescript', 'tsx', 'html'].includes(lang)) return [];
   if (!/innerHTML|outerHTML|insertAdjacentHTML|dangerouslySetInnerHTML|write|HTMLUnsafe|createContextualFragment|<script|\.\s*send\s*\(/i.test(source)) return [];
@@ -563,22 +431,9 @@ const FS_SINK_METHODS = new Set([
   'mkdtemp', 'mkdtempSync'
 ]);
 
-const PY_PATH_MOD_RE = /^(?:os\.path|posixpath|ntpath)$/;
-
 function isPathJoinCall(fn, ctx, lang) {
   if (!fn) return false;
-  if (lang === 'python') {
-    if (fn.type === 'attribute' && fn.childForFieldName('attribute')?.text === 'join') {
-      const objText = fn.childForFieldName('object')?.text || '';
-      const rootRef = ctx.env.get(objText.split('.')[0]);
-      return PY_PATH_MOD_RE.test(objText) || Boolean(rootRef?.kind === 'namespace' && PY_PATH_MOD_RE.test(rootRef.from));
-    }
-    if (fn.type === 'identifier') {
-      const ref = ctx.env.get(fn.text);
-      return Boolean(ref?.kind === 'import' && PY_PATH_MOD_RE.test(ref.from) && ref.name === 'join');
-    }
-    return false;
-  }
+
   if (fn.type === 'identifier') {
     const ref = ctx.env.get(fn.text);
     return Boolean(ref?.kind === 'import' && PATH_MOD_RE.test(ref.from) && ['join', 'resolve'].includes(ref.name));
@@ -597,23 +452,19 @@ const isPathTainted = r => Boolean(r && (r.kind === 'input' || (r.kind === 'unkn
 
 async function pathFindings(file, source, { graph = new ModuleGraph() } = {}) {
   const rawLang = grammars[file.split('.').pop().toLowerCase()];
-  if (!['python', 'javascript', 'tsx', 'typescript', 'go'].includes(rawLang)) return directPath.run(file, source);
+  if (!['javascript', 'tsx', 'typescript'].includes(rawLang)) return directPath.run(file, source);
   if (!/\b(?:open|openSync|readFile|readFileSync|createReadStream|createWriteStream|writeFile|writeFileSync|appendFile|appendFileSync|unlink|unlinkSync|rm|rmSync|readdir|readdirSync|exists|existsSync|stat|statSync|lstat|lstatSync|access|accessSync|mkdir|mkdirSync|rmdir|rmdirSync|rename|renameSync|copyFile|copyFileSync|chmod|chmodSync|chown|chownSync|realpath|realpathSync|truncate|truncateSync|mkdtemp|mkdtempSync|sendFile|sendfile|download|Open|ReadFile|OpenFile|Create|read_text|read_bytes|write_text|write_bytes|send_file|join|resolve)\b/.test(source)) {
     return [];
   }
   const tree = await parse(rawLang, source);
-  const flowLang = rawLang === 'python' ? 'python' : rawLang === 'go' ? 'go' : 'js';
+  const flowLang = 'js';
   const result = [];
   const pendingJoins = [];
   const guardedVars = new Set();
   const sunkVars = new Set();
   const sinkTriggeredLines = new Set();
   try {
-    const info = flowLang === 'python'
-      ? pythonInfo(tree.rootNode, inertLiteral)
-      : flowLang === 'go'
-        ? goInfo(tree.rootNode, inertLiteral)
-        : summarize(tree.rootNode, inertLiteral);
+    const info = summarize(tree.rootNode, inertLiteral);
 
     runScopedFlow({
       lang: flowLang,
@@ -624,18 +475,18 @@ async function pathFindings(file, source, { graph = new ModuleGraph() } = {}) {
         for (const [k, v] of ctx.env) {
           if (v?.kind === 'sanitized' && v.domain === 'paths') guardedVars.add(k);
         }
-        const isCall = flowLang === 'python' ? node.type === 'call' : node.type === 'call_expression';
+        const isCall = node.type === 'call_expression';
         if (!isCall) return;
         const fn = node.childForFieldName('function');
         const fnText = fn?.text || '';
 
         // Track unguarded path.join / path.resolve / os.path.join (reported unless guarded or later sunk)
-        if ((flowLang === 'js' || flowLang === 'python') && isPathJoinCall(fn, ctx, flowLang)) {
+        if ((flowLang === 'js') && isPathJoinCall(fn, ctx, flowLang)) {
           const args = (node.childForFieldName('arguments')?.namedChildren || []).filter(a => a.type !== 'comment');
           const scopedInfo = { ...info, bindings: ctx.env };
           let taintedArg = null;
           for (let i = 0; i < args.length; i++) {
-            const valNode = flowLang === 'python' && args[i].type === 'keyword_argument' ? args[i].childForFieldName('value') : args[i];
+            const valNode = args[i];
             const res = graph.resolve(file, scopedInfo, ctx.eval(valNode), 0, { remaining: 512 }, 'paths');
             if (res.kind === 'input' || (res.fromParam && (i > 0 || args.length === 1 || /\bresolve$/.test(fnText)))) {
               taintedArg = res;
@@ -656,27 +507,7 @@ async function pathFindings(file, source, { graph = new ModuleGraph() } = {}) {
         }
 
         let pathArg = null;
-        if (flowLang === 'python') {
-          const args = node.childForFieldName('arguments')?.namedChildren || [];
-          const resolvedName = fn?.type === 'identifier' && ctx.env.get(fnText)?.kind === 'import'
-            ? `${ctx.env.get(fnText).from}.${ctx.env.get(fnText).name}` : fnText;
-          if (/^(?:open|io\.open|os\.open|codecs\.open|send_file|flask\.send_file|default_storage\.open)$/.test(resolvedName) ||
-              /(?:^|\.)(?:default_storage|storage)\.open$/.test(fnText)) {
-            const fileKw = args.find(a => a.type === 'keyword_argument' && /^(?:file|path|name)$/.test(a.childForFieldName('name')?.text || ''));
-            pathArg = fileKw ? fileKw.childForFieldName('value') : args.find(a => a.type !== 'keyword_argument');
-          } else if (fn?.type === 'attribute' && /^(?:open|read_text|read_bytes|write_text|write_bytes)$/.test(fn.childForFieldName('attribute')?.text || '')) {
-            const obj = fn.childForFieldName('object');
-            if (obj?.type === 'call' && /^(?:pathlib\.)?Path$/.test(obj.childForFieldName('function')?.text || '')) {
-              pathArg = obj.childForFieldName('arguments')?.namedChild(0);
-            } else if (obj?.type === 'identifier') {
-              pathArg = obj;
-            }
-          }
-        } else if (flowLang === 'go') {
-          if (/^(?:os\.(?:Open|ReadFile|OpenFile|Create)|ioutil\.ReadFile)$/.test(fnText)) {
-            pathArg = node.childForFieldName('arguments')?.namedChild(0);
-          }
-        } else {
+        {
           if (/^(?:window|document|indexedDB|xhr|xmlhttp)\b/.test(fnText)) return;
           const bareRef = fn?.type === 'identifier' ? ctx.env.get(fnText) : null;
           const importedFsCall = Boolean(bareRef?.kind === 'import' && FS_MOD_RE.test(bareRef.from) && FS_SINK_METHODS.has(bareRef.name));
@@ -736,8 +567,7 @@ function isDynamicSqlExpr(node, lang) {
     }
     return false;
   }
-  if (lang === 'python') return ['string', 'concatenated_string', 'binary_operator', 'call', 'augmented_assignment'].includes(node.type);
-  if (lang === 'go') return ['binary_expression', 'call_expression', 'assignment_statement'].includes(node.type);
+
   return false;
 }
 
@@ -756,9 +586,7 @@ const hasNonSafePart = (val, graph, file, scopedInfo, depth = 0) => {
 };
 
 function sqlHasUnsafeInterpolation(node, lang, ctx, graph, file, info) {
-  if ((lang === 'js' && node.type === 'augmented_assignment_expression') ||
-      (lang === 'python' && node.type === 'augmented_assignment') ||
-      (lang === 'go' && node.type === 'assignment_statement' && node.children.some(c => !c.isNamed() && c.text === '+='))) {
+  if ((lang === 'js' && node.type === 'augmented_assignment_expression')) {
     const leftNode = node.childForFieldName('left')?.type === 'expression_list'
       ? node.childForFieldName('left').namedChild(0)
       : node.childForFieldName('left');
@@ -808,54 +636,7 @@ function sqlHasUnsafeInterpolation(node, lang, ctx, graph, file, info) {
     const resolved = graph.resolve(file, { ...info, bindings: ctx.env }, val, 0, { remaining: 512 });
     return resolved.kind !== 'literal' && resolved.kind !== 'sanitized';
   }
-  if (lang === 'python') {
-    if (['string', 'concatenated_string'].includes(node.type)) {
-      const interps = node.descendantsOfType('interpolation');
-      if (!interps.length) return false;
-      return interps.some(i => {
-        const exprNode = i.childForFieldName('expression') || i.namedChild(0);
-        const r = graph.resolve(file, { ...info, bindings: ctx.env }, ctx.eval(exprNode), 0, { remaining: 512 });
-        return r.kind !== 'literal' && r.kind !== 'sanitized';
-      });
-    }
-    if (node.type === 'binary_operator') {
-      const op = node.childForFieldName('operator')?.text || node.children.find(c => !c.isNamed())?.text;
-      if (op === '+') {
-        return hasNonSafePart(ctx.eval(node), graph, file, { ...info, bindings: ctx.env });
-      }
-      if (op !== '%') return false;
-      if (!SQL_PATTERN.test(node.text) && !hasSqlTag(ctx.eval(node.childForFieldName('left')))) return false;
-      const right = node.childForFieldName('right');
-      const r = graph.resolve(file, { ...info, bindings: ctx.env }, ctx.eval(right), 0, { remaining: 512 });
-      if (r.kind === 'array') return r.items.some(it => hasNonSafePart(it, graph, file, { ...info, bindings: ctx.env }));
-      return r.kind !== 'literal' && r.kind !== 'sanitized';
-    }
-    if (node.type === 'call' && node.childForFieldName('function')?.type === 'attribute' &&
-        node.childForFieldName('function')?.childForFieldName('attribute')?.text === 'format') {
-      const tmplObj = node.childForFieldName('function')?.childForFieldName('object');
-      if (!SQL_PATTERN.test(node.text) && !hasSqlTag(ctx.eval(tmplObj))) return false;
-      const args = node.childForFieldName('arguments')?.namedChildren || [];
-      return args.some(a => {
-        const valNode = a.type === 'keyword_argument' ? a.childForFieldName('value') : a;
-        const r = graph.resolve(file, { ...info, bindings: ctx.env }, ctx.eval(valNode), 0, { remaining: 512 });
-        return r.kind !== 'literal' && r.kind !== 'sanitized';
-      });
-    }
-  }
-  if (lang === 'go') {
-    if (node.type === 'binary_expression' && node.childForFieldName('operator')?.text === '+') {
-      const resolved = graph.resolve(file, { ...info, bindings: ctx.env }, ctx.eval(node), 0, { remaining: 512 });
-      return resolved.kind !== 'literal' && resolved.kind !== 'sanitized';
-    }
-    const fnTextGo = node.childForFieldName('function')?.text;
-    if (node.type === 'call_expression' && (fnTextGo === 'fmt.Sprintf' || fnTextGo === 'fmt.Printf' || fnTextGo === 'fmt.Fprintf')) {
-      const args = node.childForFieldName('arguments')?.namedChildren.slice(fnTextGo === 'fmt.Fprintf' ? 2 : 1) || [];
-      return args.some(a => {
-        const r = graph.resolve(file, { ...info, bindings: ctx.env }, ctx.eval(a), 0, { remaining: 512 });
-        return r.kind !== 'literal' && r.kind !== 'sanitized';
-      });
-    }
-  }
+
   return false;
 }
 
@@ -888,12 +669,12 @@ function isShellArg(argNode, evalExpr, graph, file, scopedInfo) {
 
 async function injectionFindings(file, source, { graph = new ModuleGraph() } = {}) {
   const rawLang = grammars[file.split('.').pop().toLowerCase()];
-  if (!['python', 'javascript', 'tsx', 'typescript', 'go'].includes(rawLang)) return fallbackInjection.run(file, source);
+  if (!['javascript', 'tsx', 'typescript'].includes(rawLang)) return fallbackInjection.run(file, source);
   if (!/\b(?:eval|exec|execSync|spawn|spawnSync|execFile|execFileSync|runInNewContext|runInThisContext|runInContext|compileFunction|Script|Function|evaluate|setContent|addScriptTag|system|popen|posix_spawn|posix_spawnp|subprocess|yaml|load_all|unsafe_load|pickle|_pickle|cPickle|dill|shelve|Command|Cmd|syscall|StdinPipe|Printf|Fprintf|concat|format|RawSQL|extra|QueryOne|ExecOne|Where|WhereOr|SELECT|DELETE|UPDATE|INSERT|CREATE|ALTER|DROP)\b/i.test(source)) {
     return [];
   }
   const tree = await parse(rawLang, source);
-  const flowLang = rawLang === 'python' ? 'python' : rawLang === 'go' ? 'go' : 'js';
+  const flowLang = 'js';
   const findings = [];
   const reportedLines = new Set();
   const pendingSql = new Map();
@@ -906,17 +687,7 @@ async function injectionFindings(file, source, { graph = new ModuleGraph() } = {
     findings.push([row, 'high', msg, 'Use bound parameters or a structured argument list.']);
   };
   try {
-    const info = flowLang === 'python'
-      ? pythonInfo(tree.rootNode, inertLiteral)
-      : flowLang === 'go'
-        ? goInfo(tree.rootNode, inertLiteral)
-        : summarize(tree.rootNode, inertLiteral);
-
-    const hasWildcardYaml = flowLang === 'python' &&
-      tree.rootNode.descendantsOfType('import_from_statement').some(imp =>
-        imp.childForFieldName('module_name')?.text === 'yaml' &&
-        imp.descendantsOfType('wildcard_import').length > 0
-      );
+    const info = summarize(tree.rootNode, inertLiteral);
 
     runScopedFlow({
       lang: flowLang,
@@ -948,29 +719,7 @@ async function injectionFindings(file, source, { graph = new ModuleGraph() } = {
           }
           return;
         }
-        if (flowLang === 'go' && node.type === 'var_spec' && /\bexec\.Cmd$/.test(node.text)) {
-          const vn = node.childForFieldName('name')?.text;
-          if (vn) execCmdVars.add(vn);
-        }
-        if (flowLang === 'go' && node.type === 'assignment_statement') {
-          const left = node.childForFieldName('left')?.namedChild(0);
-          const right = node.childForFieldName('right')?.namedChild(0);
-          if (left?.type === 'selector_expression' && right) {
-            const recv = left.childForFieldName('operand')?.text;
-            const fld = left.childForFieldName('field')?.text;
-            if (execCmdVars.has(recv) && (fld === 'Path' || fld === 'Args')) {
-              const r = graph.resolve(file, scopedInfo, ctx.eval(right), 0, { remaining: 512 });
-              if (r.kind === 'array') {
-                if (r.items.some(it => graph.resolve(file, scopedInfo, it, 0, { remaining: 512 }).kind !== 'literal')) {
-                  push(node.startPosition.row + 1);
-                }
-              } else if (r.kind !== 'literal') {
-                push(node.startPosition.row + 1);
-              }
-              return;
-            }
-          }
-        }
+
         if (flowLang === 'js' && node.type === 'new_expression' && /^(?:Function|vm\.Script|Script)$/.test(node.childForFieldName('constructor')?.text || '')) {
           const lastArg = node.childForFieldName('arguments')?.namedChildren.at(-1);
           if (lastArg && graph.resolve(file, scopedInfo, ctx.eval(lastArg), 0, { remaining: 512 }).kind !== 'literal') {
@@ -978,61 +727,22 @@ async function injectionFindings(file, source, { graph = new ModuleGraph() } = {
           }
           return;
         }
-        if (flowLang === 'go' && node.type === 'composite_literal' &&
-            /^(?:exec\.)?Cmd$/.test(node.childForFieldName('type')?.text || '')) {
-          let p = node.parent;
-          while (p && ['unary_expression', 'parenthesized_expression', 'expression_list'].includes(p.type)) p = p.parent;
-          if (p?.type === 'short_var_declaration' || p?.type === 'assignment_statement') {
-            const v = p.childForFieldName('left')?.namedChild(0)?.text;
-            if (v) execCmdVars.add(v);
-          } else if (p?.type === 'var_spec') {
-            const v = p.childForFieldName('name')?.text;
-            if (v) execCmdVars.add(v);
-          }
-          const body = node.childForFieldName('body');
-          const elts = body?.namedChildren.filter(c => c.type === 'keyed_element') || [];
-          let unsafe = false;
-          for (const kv of elts) {
-            const key = kv.namedChild(0)?.text;
-            const val = kv.namedChild(1)?.namedChild(0) || kv.namedChild(1);
-            if (key === 'Path' && val && graph.resolve(file, scopedInfo, ctx.eval(val), 0, { remaining: 512 }).kind !== 'literal') {
-              unsafe = true;
-            }
-            if (key === 'Args' && val) {
-              const valRes = graph.resolve(file, scopedInfo, ctx.eval(val), 0, { remaining: 512 });
-              if (valRes.kind === 'array') {
-                if (valRes.items.some(el => graph.resolve(file, scopedInfo, el, 0, { remaining: 512 }).kind !== 'literal')) unsafe = true;
-              } else if (val.type === 'composite_literal') {
-                const items = val.childForFieldName('body')?.namedChildren || [];
-                if (items.some(el => graph.resolve(file, scopedInfo, ctx.eval(el.namedChild(0) || el), 0, { remaining: 512 }).kind !== 'literal')) {
-                  unsafe = true;
-                }
-              } else if (valRes.kind !== 'literal') {
-                unsafe = true;
-              }
-            }
-          }
-          if (unsafe) push(node.startPosition.row + 1);
-          return;
-        }
-        const isCall = flowLang === 'python' ? node.type === 'call' : node.type === 'call_expression';
+
+        const isCall = node.type === 'call_expression';
         if (!isCall) return;
         const fn = node.childForFieldName('function');
         const fnText = fn?.text || '';
         const args = node.childForFieldName('arguments')?.namedChildren.filter(n => n.type !== 'comment') || [];
 
         // Check SQL execution calls receiving dynamically built SQL variables or direct SQL fragments
-        const methodName = flowLang === 'python'
-          ? fn?.childForFieldName('attribute')?.text
-          : (fn?.childForFieldName('property')?.text || fn?.childForFieldName('field')?.text);
-        const directSqlFn = flowLang === 'python' && fnText === 'RawSQL';
+        const methodName = (fn?.childForFieldName('property')?.text || fn?.childForFieldName('field')?.text);
         const isOrmClause = ['Where', 'WhereOr', 'Having', 'Order', 'extra'].includes(methodName);
         const isPreparedExec = flowLang === 'js' &&
           ['all', 'get', 'run'].includes(methodName) &&
           fn?.type === 'member_expression' &&
           fn.childForFieldName('object')?.type === 'call_expression' &&
           /(?:^|\.)prepare$/.test(fn.childForFieldName('object')?.childForFieldName('function')?.text || '');
-        if (!isPreparedExec && (directSqlFn || ['execute', 'executemany', 'executescript', 'mogrify', 'exec', 'fetch', 'fetchrow', 'fetchval', 'fetchmany', 'query', 'raw', 'Raw', 'extra', 'whereRaw', 'havingRaw', 'orderByRaw', 'groupByRaw', 'joinRaw', 'andWhereRaw', 'orWhereRaw', 'selectRaw', 'fromRaw', 'Query', 'QueryEx', 'QueryOne', 'Exec', 'ExecEx', 'ExecOne', 'QueryRow', 'QueryRowEx', 'QueryContext', 'ExecContext', 'QueryRowContext', 'Prepare', 'PrepareContext', 'Queryx', 'QueryRowx', 'MustExec', 'Where', 'WhereOr', 'Having', 'Order', 'Select', 'Get', 'all', 'get', 'run', 'prepare'].includes(methodName)) && args.length) {
+        if (!isPreparedExec && (['execute', 'executemany', 'executescript', 'mogrify', 'exec', 'fetch', 'fetchrow', 'fetchval', 'fetchmany', 'query', 'raw', 'Raw', 'extra', 'whereRaw', 'havingRaw', 'orderByRaw', 'groupByRaw', 'joinRaw', 'andWhereRaw', 'orWhereRaw', 'selectRaw', 'fromRaw', 'Query', 'QueryEx', 'QueryOne', 'Exec', 'ExecEx', 'ExecOne', 'QueryRow', 'QueryRowEx', 'QueryContext', 'ExecContext', 'QueryRowContext', 'Prepare', 'PrepareContext', 'Queryx', 'QueryRowx', 'MustExec', 'Where', 'WhereOr', 'Having', 'Order', 'Select', 'Get', 'all', 'get', 'run', 'prepare'].includes(methodName)) && args.length) {
           let sqlArg = null;
           if (args[0]?.type === 'object') {
             sqlArg = args[0].namedChildren.find(p => p.type === 'pair' && /^(?:sql|text)$/.test(p.childForFieldName('key')?.text?.replace(/^['"]|['"]$/g, '') || ''))?.childForFieldName('value');
@@ -1053,7 +763,7 @@ async function injectionFindings(file, source, { graph = new ModuleGraph() } = {
             const v = ctx.eval(sqlArg);
             const dynSqlArg = (sqlArg.type === 'identifier' && pendingSql.has(sqlArg.text)) ||
               hasSqlTag(v) ||
-              (!isOrmClause && (directSqlFn || methodName === 'raw' || methodName === 'Raw') && hasNonSafePart(v, graph, file, scopedInfo)) ||
+              (!isOrmClause && (methodName === 'raw' || methodName === 'Raw') && hasNonSafePart(v, graph, file, scopedInfo)) ||
               (isDynamicSqlExpr(sqlArg, flowLang) && hasNonSafePart(v, graph, file, scopedInfo));
             if (dynSqlArg && hasNonSafePart(v, graph, file, scopedInfo)) {
               if (sqlArg.type === 'identifier') {
@@ -1122,101 +832,6 @@ async function injectionFindings(file, source, { graph = new ModuleGraph() } = {
               push(node.startPosition.row + 1);
             }
           }
-        } else if (flowLang === 'python') {
-          const rootName = fnText.split('.')[0];
-          const pyAttr = fn?.type === 'attribute' ? fn.childForFieldName('attribute')?.text : fnText;
-          const rootBinding = ctx.env.get(rootName);
-          const pyResolvedMethod = rootBinding?.kind === 'import' ? rootBinding.name : pyAttr;
-          const isOsExec = /^(?:eval|exec|os\.system|os\.popen)$/.test(fnText) ||
-            ((rootBinding?.from === 'os' || fnText.startsWith('os.')) &&
-              /^(?:system|popen|posix_spawnp?|spawn[lv]p?e?|exec[lv]p?e?)$/.test(pyResolvedMethod || ''));
-          const isSubprocess = /^subprocess\.(?:run|Popen|call|check_output|check_call|getoutput|getstatusoutput|capture_output)$/.test(fnText) ||
-            (rootBinding?.from === 'subprocess' &&
-              ['run', 'Popen', 'call', 'check_output', 'check_call', 'getoutput', 'getstatusoutput', 'capture_output'].includes(pyResolvedMethod));
-          const isYaml = rootName === 'yaml' || rootBinding?.from === 'yaml' ||
-            (hasWildcardYaml && !rootBinding && ['load', 'load_all', 'unsafe_load', 'unsafe_load_all'].includes(fnText));
-
-          if (isOsExec) {
-            const posArgs = args.filter(a => a.type !== 'keyword_argument');
-            const targetArg = /^spawn/.test(pyResolvedMethod || '') ? posArgs[1] : posArgs[0];
-            if (targetArg && graph.resolve(file, scopedInfo, ctx.eval(targetArg), 0, { remaining: 512 }).kind !== 'literal') {
-              push(node.startPosition.row + 1);
-            }
-          } else if (isSubprocess) {
-            const shellTrue = args.some(a => a.type === 'keyword_argument' &&
-              a.childForFieldName('name')?.text === 'shell' && a.childForFieldName('value')?.text === 'True');
-            const kwArgsNode = args.find(a => a.type === 'keyword_argument' && a.childForFieldName('name')?.text === 'args');
-            const firstArg = kwArgsNode ? kwArgsNode.childForFieldName('value') : args.find(a => a.type !== 'keyword_argument');
-            const firstRes = firstArg ? graph.resolve(file, scopedInfo, ctx.eval(firstArg), 0, { remaining: 512 }) : SAFE;
-            let listUnsafe = false;
-            if (firstArg?.type === 'list' && firstArg.namedChildCount >= 1) {
-              const binNode = firstArg.namedChild(0);
-              const binSafe = graph.resolve(file, scopedInfo, ctx.eval(binNode), 0, { remaining: 512 }).kind === 'literal';
-              const binShell = isShellArg(binNode, ctx.eval, graph, file, scopedInfo);
-              const tail = firstArg.namedChildren.slice(1);
-              const anyArgUnsafe = tail.some(el =>
-                graph.resolve(file, scopedInfo, ctx.eval(el), 0, { remaining: 512 }).kind !== 'literal');
-              listUnsafe = !binSafe || (binShell && anyArgUnsafe) || isInterpUnsafeArgs(binNode, tail, ctx.eval, graph, file, scopedInfo, true);
-            } else if (firstRes.kind === 'array' && firstRes.items.length >= 1) {
-              const binSafe = graph.resolve(file, scopedInfo, firstRes.items[0], 0, { remaining: 512 }).kind === 'literal';
-              const binShell = Boolean(firstRes.items[0]?.shell);
-              const anyArgUnsafe = firstRes.items.slice(1).some(it => graph.resolve(file, scopedInfo, it, 0, { remaining: 512 }).kind !== 'literal');
-              listUnsafe = !binSafe || (binShell && anyArgUnsafe);
-            } else if (firstRes.kind !== 'literal') {
-              listUnsafe = true;
-            }
-            if (shellTrue || listUnsafe) push(node.startPosition.row + 1);
-          } else if (isYaml &&
-              (['unsafe_load', 'unsafe_load_all'].includes(pyResolvedMethod) ||
-                ['load', 'load_all'].includes(pyResolvedMethod))) {
-            const isInherentlyUnsafe = pyResolvedMethod === 'unsafe_load' || pyResolvedMethod === 'unsafe_load_all';
-            const positionalArgs = args.filter(a => a.type !== 'keyword_argument');
-            const kwLoader = args.find(a => a.type === 'keyword_argument' && a.childForFieldName('name')?.text === 'Loader')?.childForFieldName('value');
-            const loaderNode = kwLoader || positionalArgs[1];
-            const safeLoader = !isInherentlyUnsafe && loaderNode && /SafeLoader|CSafeLoader/.test(loaderNode.text || '');
-            if (!safeLoader) push(node.startPosition.row + 1);
-          } else if ((['pickle', '_pickle', 'cPickle', 'dill', 'shelve'].includes(rootName) ||
-              ['pickle', '_pickle', 'cPickle', 'dill', 'shelve'].includes(rootBinding?.from)) &&
-              ['load', 'loads', 'open', 'Unpickler'].includes(pyResolvedMethod) && args[0]) {
-            if (graph.resolve(file, scopedInfo, ctx.eval(args[0]), 0, { remaining: 512 }).kind !== 'literal') {
-              push(node.startPosition.row + 1);
-            }
-          }
-        } else if (flowLang === 'go') {
-          const pkg = fn?.type === 'selector_expression' ? fn.childForFieldName('operand')?.text : '';
-          const sel = fn?.type === 'selector_expression' ? fn.childForFieldName('field')?.text : '';
-          if (sel === 'StdinPipe') {
-            let p = node.parent;
-            while (p && ['parenthesized_expression', 'expression_list'].includes(p.type)) p = p.parent;
-            if (p?.type === 'short_var_declaration' || p?.type === 'assignment_statement') {
-              const v = p.childForFieldName('left')?.namedChild(0)?.text;
-              if (v) stdinPipeVars.add(v);
-            }
-          }
-          if ((stdinPipeVars.has(pkg) && (sel === 'Write' || sel === 'WriteString') && args[0]) ||
-              (pkg === 'io' && sel === 'WriteString' && stdinPipeVars.has(args[0]?.text) && args[1])) {
-            const payload = pkg === 'io' ? args[1] : args[0];
-            if (graph.resolve(file, scopedInfo, ctx.eval(payload), 0, { remaining: 512 }).kind !== 'literal') {
-              push(node.startPosition.row + 1);
-            }
-          }
-          const isGoExec = ((pkg === 'exec' || ctx.env.get(pkg)?.from === 'os/exec') && (sel === 'Command' || sel === 'CommandContext')) ||
-            ((pkg === 'syscall' || pkg === 'unix') && (sel === 'Exec' || sel === 'ForkExec'));
-          if (isGoExec) {
-            let p = node.parent;
-            while (p && ['parenthesized_expression', 'expression_list'].includes(p.type)) p = p.parent;
-            if (p?.type === 'short_var_declaration' || p?.type === 'assignment_statement') {
-              const v = p.childForFieldName('left')?.namedChild(0)?.text;
-              if (v) execCmdVars.add(v);
-            }
-            const cmdArgs = sel === 'CommandContext' ? args.slice(1) : args;
-            if (cmdArgs.length) {
-              const cmdLit = graph.resolve(file, scopedInfo, ctx.eval(cmdArgs[0]), 0, { remaining: 512 }).kind === 'literal';
-              const isShell = isShellArg(cmdArgs[0], ctx.eval, graph, file, scopedInfo);
-              const anyUnsafeArg = cmdArgs.slice(1).some(a => graph.resolve(file, scopedInfo, ctx.eval(a), 0, { remaining: 512 }).kind !== 'literal');
-              if (!cmdLit || (isShell && anyUnsafeArg)) push(node.startPosition.row + 1);
-            }
-          }
         }
       }
     });
@@ -1265,13 +880,9 @@ async function secretFindings(file, source) {
       offset += lines[i].length + 1;
     }
 
-    if (['javascript', 'typescript', 'tsx', 'python', 'go'].includes(rawLang)) {
-      const flowLang = rawLang === 'python' ? 'python' : rawLang === 'go' ? 'go' : 'js';
-      const info = flowLang === 'python'
-        ? pythonInfo(tree.rootNode, inertLiteral)
-        : flowLang === 'go'
-          ? goInfo(tree.rootNode, inertLiteral)
-          : summarize(tree.rootNode, inertLiteral);
+    if (['javascript', 'typescript', 'tsx'].includes(rawLang)) {
+      const flowLang = 'js';
+      const info = summarize(tree.rootNode, inertLiteral);
       const isTsTypeDecl = n => {
         for (let p = n; p; p = p.parent) {
           if (['interface_declaration', 'type_alias_declaration', 'property_signature'].includes(p.type)) return true;
@@ -1303,14 +914,11 @@ async function secretFindings(file, source) {
               ? (node.namedChild(1)?.namedChild(0) || node.namedChild(1))
               : node.childForFieldName('value');
             if (k && SECRET_PROP_RE.test(k)) pushIfSecret(node, vNode, ctx);
-          } else if (flowLang === 'python' && ['default_parameter', 'keyword_argument'].includes(node.type)) {
-            const pName = node.childForFieldName('name')?.text;
-            if (pName && SECRET_PROP_RE.test(pName)) pushIfSecret(node, node.childForFieldName('value'), ctx);
           } else if (['variable_declarator', 'assignment_expression', 'assignment', 'short_var_declaration'].includes(node.type)) {
             const lhs = node.childForFieldName('name') || node.childForFieldName('left')?.namedChild(0) || node.childForFieldName('left');
             const rhs = node.childForFieldName('value') || node.childForFieldName('right')?.namedChild(0) || node.childForFieldName('right');
             if (lhs?.type === 'identifier' && SECRET_PROP_RE.test(lhs.text)) pushIfSecret(node, rhs, ctx);
-          } else if ((flowLang === 'js' && node.type === 'call_expression') || (flowLang === 'python' && node.type === 'call')) {
+          } else if ((flowLang === 'js' && node.type === 'call_expression')) {
             const fnText = node.childForFieldName('function')?.text || '';
             const args = node.childForFieldName('arguments')?.namedChildren || [];
             if (/\bjwt\.(?:sign|verify|encode)$/.test(fnText) && args[1]) {
@@ -1344,20 +952,10 @@ async function networkFindings(file, source) {
       for (const node of tree.rootNode.descendantsOfType(['comment', 'regex'])) {
         ignoredSpans.push([node.startIndex, node.endIndex]);
       }
-      if (lang === 'python') {
-        for (const str of tree.rootNode.descendantsOfType('string')) {
-          if (str.parent?.type === 'expression_statement' && ['module', 'block'].includes(str.parent?.parent?.type)) {
-            ignoredSpans.push([str.startIndex, str.endIndex]);
-          }
-        }
-      }
-      if (['javascript', 'typescript', 'tsx', 'python', 'go'].includes(lang)) {
-        const flowLang = lang === 'python' ? 'python' : lang === 'go' ? 'go' : 'js';
-        const info = flowLang === 'python'
-          ? pythonInfo(tree.rootNode, inertLiteral)
-          : flowLang === 'go'
-            ? goInfo(tree.rootNode, inertLiteral)
-            : summarize(tree.rootNode, inertLiteral);
+
+      if (['javascript', 'typescript', 'tsx'].includes(lang)) {
+        const flowLang = 'js';
+        const info = summarize(tree.rootNode, inertLiteral);
         const hasUrlHttp = (val, d = 0) => Boolean(val && d < 6 &&
           (val.urlHttp || (val.kind === 'parts' && val.values?.some(v => hasUrlHttp(v, d + 1)))));
         runScopedFlow({
@@ -1366,27 +964,13 @@ async function networkFindings(file, source) {
           info,
           inert: inertLiteral,
           onNode(node, ctx) {
-            const isCall = flowLang === 'python' ? node.type === 'call' : node.type === 'call_expression';
+            const isCall = node.type === 'call_expression';
             if (!isCall) return;
             const fn = node.childForFieldName('function');
             const fnText = fn?.text || '';
             const args = node.childForFieldName('arguments')?.namedChildren || [];
-            if (flowLang === 'go' && /(?:^|\.)ListenAndServe$/.test(fnText) && args[0]) {
-              const addr = args[0].text.replace(/^["'`]|["'`]$/g, '');
-              if (!/^(?:localhost|127\.0\.0\.1|\[::1\]):/.test(addr)) {
-                findings.push([node.startPosition.row + 1, 'medium', 'Insecure network transport or certificate setting', 'Enable TLS verification and require HTTPS.']);
-              }
-            }
-            if (flowLang === 'python' && (/(?:^|\.)(?:HTTPConnection|FTP|Telnet)$/.test(fnText) ||
-                ctx.env.get(fnText)?.kind === 'import' && /^(?:HTTPConnection|FTP|Telnet)$/.test(ctx.env.get(fnText).name))) {
-              const hostArg = args[0]?.text?.replace(/^['"]|['"]$/g, '') || '';
-              if (!/^(?:localhost|127\.0\.0\.1|\[::1\])$/.test(hostArg)) {
-                findings.push([node.startPosition.row + 1, 'medium', 'Insecure network transport or certificate setting', 'Enable TLS verification and require HTTPS.']);
-              }
-            }
-            const isNetCall = /^(?:fetch|urlopen|Request|request\.urlopen|urllib\.request\.urlopen|http\.(?:Get|Post|Head|NewRequest)|requests\.(?:get|post|put|delete|patch|head|request|Request)|session\.(?:get|post|put|delete|patch|head|request)|axios(?:\.(?:get|post|put|delete|request))?)$/i.test(fnText) ||
-              (flowLang === 'python' && ctx.env.get(fnText)?.kind === 'import' && /^(?:urlopen|Request)$/.test(ctx.env.get(fnText).name || '')) ||
-              (flowLang === 'python' && /\.(?:get|post|put|delete|patch|head|request)$/.test(fnText));
+
+            const isNetCall = /^(?:fetch|urlopen|Request|request\.urlopen|urllib\.request\.urlopen|http\.(?:Get|Post|Head|NewRequest)|requests\.(?:get|post|put|delete|patch|head|request|Request)|session\.(?:get|post|put|delete|patch|head|request)|axios(?:\.(?:get|post|put|delete|request))?)$/i.test(fnText);
             if (isNetCall && args.some(a => hasUrlHttp(ctx.eval(a?.type === 'keyword_argument' ? a.childForFieldName('value') : a)))) {
               findings.push([node.startPosition.row + 1, 'medium', 'Insecure network transport or certificate setting', 'Enable TLS verification and require HTTPS.']);
             }

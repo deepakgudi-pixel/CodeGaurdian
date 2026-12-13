@@ -1,5 +1,4 @@
 import fs from 'node:fs';
-import * as pep440 from '@renovatebot/pep440';
 import semver from 'semver';
 
 const bundled = {
@@ -17,7 +16,7 @@ function database(name) {
     throw error;
   }
 }
-const feeds = Object.fromEntries(['npm','PyPI','Go'].map(name => [name, database(name)]));
+const feeds = Object.fromEntries(['npm'].map(name => [name, database(name)]));
 export const advisoryStatus = Object.fromEntries(Object.entries(feeds).map(([name,{count,imported}]) =>
   [name,{count,imported}]));
 
@@ -41,25 +40,12 @@ export function affected(version, advisory, versions = semver) {
   });
 }
 
-export const manifest = /(?:^|\/)(?:package(?:-lock)?\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|go\.(?:mod|sum)|requirements(?:[-_.][\w.-]+)?\.txt|Pipfile\.lock|poetry\.lock|uv\.lock)$/i;
+export const manifest = /(?:^|\/)(?:package(?:-lock)?\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml)$/i;
 export function ecosystem(file) {
-  if (!manifest.test(file)) return;
-  if (/go\.(?:mod|sum)$/i.test(file)) return 'Go';
-  return /(?:package(?:-lock)?\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml)$/i.test(file) ? 'npm' : 'PyPI';
+  if (manifest.test(file)) return 'npm';
 }
 
 export function pinnedVersions(file, source, inspect) {
-  if (/Pipfile\.lock$/i.test(file)) {
-    let data;
-    try { data = JSON.parse(source); } catch { return false; }
-    if (!data || typeof data !== 'object') return false;
-    for (const group of ['default','develop']) {
-      for (const [name, item] of Object.entries(data[group] || {})) {
-        if (typeof item?.version === 'string' && item.version.startsWith('==')) inspect(name, item.version.slice(2), name);
-      }
-    }
-    return true;
-  }
   if (/yarn\.lock$/i.test(file)) {
     let pkg = null;
     let entryLine = 1;
@@ -91,36 +77,6 @@ export function pinnedVersions(file, source, inspect) {
     }
     return true;
   }
-  let block = false;
-  let item;
-  for (const [i,line] of source.split(/\r?\n/).entries()) {
-    if (/go\.mod$/i.test(file)) {
-      if (/^\s*require\s*\(/.test(line)) { block = true; continue; }
-      if (/^\s*\)/.test(line)) block = false;
-      const pin = (block ? /^\s*([^\s]+)\s+v([^\s]+)/ : /^\s*require\s+([^\s]+)\s+v([^\s]+)/).exec(line);
-      if (pin) inspect(pin[1],pin[2],i+1);
-    } else if (/go\.sum$/i.test(file)) {
-      const pin = /^\s*([^\s]+)\s+v([^\s/]+)(?:\/go\.mod)?\s+/.exec(line);
-      if (pin) inspect(pin[1], pin[2], i + 1);
-    } else if (/\.lock$/i.test(file)) {
-      if (/^\s*\[/.test(line)) {
-        item = /^\s*\[\[package\]\]/.test(line) ? {} : undefined;
-        continue;
-      }
-      const field = /^\s*(name|version)\s*=\s*["']([^"']+)["']/.exec(line);
-      if (item && field) {
-        item[field[1]] = field[2];
-        if (item.name && item.version) {
-          inspect(item.name,item.version,i+1);
-          item = undefined;
-        }
-      }
-    } else {
-      const pin = /^\s*([\w.-]+)(?:\[[^\]]+\])?\s*==\s*([^\s;#]+)/.exec(line);
-      if (pin) inspect(pin[1],pin[2],i+1);
-    }
-  }
-  return true;
 }
 
 export function dependencyFindings(file, source, { denyPackages = [] } = {}) {
@@ -128,11 +84,11 @@ export function dependencyFindings(file, source, { denyPackages = [] } = {}) {
   const result = [];
   const family = ecosystem(file);
   const db = feeds[family];
-  const versions = family === 'PyPI' ? pep440 : semver;
+  const versions = semver;
   const seen = new Set();
   const denied = new Set(denyPackages);
   const lines = new Map();
-  if (family === 'npm' || file.endsWith('Pipfile.lock')) for (const [index, line] of source.split('\n').entries()) {
+  for (const [index, line] of source.split('\n').entries()) {
     for (const match of line.matchAll(/"([^"\\]+)"\s*:/g)) {
       if (!lines.has(match[1])) lines.set(match[1], index + 1);
     }
@@ -141,7 +97,7 @@ export function dependencyFindings(file, source, { denyPackages = [] } = {}) {
     if (typeof version !== 'string' || !name) return;
     const alias = version.match(/^npm:(.+)@([^@]+)$/);
     if (typeof name !== 'string') return;
-    const actual = family === 'PyPI' ? name.toLowerCase().replace(/[-_.]+/g, '-') : alias?.[1] || name;
+    const actual = alias?.[1] || name;
     const pin = versions.valid(alias?.[2] || version);
     const line = typeof key === 'number' ? key : lines.get(key) || 1;
     function report(id, message, suggestion) {
@@ -161,7 +117,7 @@ export function dependencyFindings(file, source, { denyPackages = [] } = {}) {
       }
     }
   }
-  if (family !== 'npm' || /(?:yarn\.lock|pnpm-lock\.yaml)$/i.test(file)) {
+  if (/(?:yarn\.lock|pnpm-lock\.yaml)$/i.test(file)) {
     if (!pinnedVersions(file, source, inspect)) return [[1,'medium','Invalid lockfile','Repair dependency metadata.']];
     if (!db.count) result.push([1,'medium',family + ' advisory index unavailable','Refresh the advisory cache and restart.']);
     return result;

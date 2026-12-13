@@ -1,64 +1,66 @@
-<div class="portal-bar" role="region" aria-label="Code Guardian session">
-  <a class="portal-bar-link" href="/">Switch repository</a>
-  <button class="portal-bar-button" id="portalSignout" type="button">Sign out</button>
-</div>
+<dialog id="picker" aria-labelledby="directory-title">
+  <!--REPOSITORIES-->
+  <footer><a href="/">Workspace &amp; connections ↗</a><button class="btn-ghost" id="portalSignout" type="button">Sign out</button></footer>
+</dialog>
 <style>
-  .portal-bar {
-    position: fixed;
-    left: 18px;
-    bottom: 18px;
-    z-index: 30;
-    display: flex;
-    gap: 8px;
-    align-items: center;
-    padding: 8px 10px;
-    border-radius: 12px;
-    background: rgba(17, 24, 39, 0.92);
-    border: 1px solid rgba(148, 163, 184, 0.35);
-    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
-    font: 500 13px/1.2 system-ui, -apple-system, "Segoe UI", sans-serif;
-  }
-  .portal-bar-link,
-  .portal-bar-button {
-    color: #e2e8f0;
-    background: transparent;
-    border: 1px solid rgba(148, 163, 184, 0.4);
-    border-radius: 8px;
-    padding: 6px 10px;
-    text-decoration: none;
-    cursor: pointer;
-    font: inherit;
-  }
-  .portal-bar-link:hover,
-  .portal-bar-button:hover {
-    border-color: #38bdf8;
-    color: #ffffff;
-  }
-  .portal-bar-button:disabled {
-    opacity: 0.6;
-    cursor: progress;
-  }
-  @media print {
-    .portal-bar { display: none; }
-  }
+#picker {width:min(610px,94vw);max-width:none;max-height:92dvh;background:var(--surface);border:1px solid var(--border-strong);border-radius:18px;color:var(--text);padding:0;box-shadow:0 32px 120px #0009}
+#picker::backdrop {background:rgba(3,8,14,.74);backdrop-filter:blur(6px)}
+#picker #repos {border:none}
+#picker #repoList {max-height:clamp(110px,100dvh - 345px,410px)}
+#picker footer {display:flex;padding:12px 20px;justify-content:space-between;align-items:center;border-top:1px solid var(--border);gap:8px;background:var(--surface-3)}
+#picker a {font-size:14px;color:var(--accent);text-decoration:none}
+#picker a:hover {text-decoration:underline}
+body:has(dialog[open]) {overflow:hidden}
 </style>
 <script>
-  (() => {
-    const button = document.getElementById('portalSignout');
-    if (!button) return;
-    button.addEventListener('click', async () => {
-      button.disabled = true;
-      button.textContent = 'Signing out…';
-      try {
-        await fetch('/logout', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'x-guardian-csrf': '__PORTAL_CSRF__' },
-          body: '{}'
-        });
-      } catch {
-        // Redirect regardless: the landing page will establish a fresh session.
-      }
-      location.href = '/';
-    });
-  })();
+(() => {
+  const dialog=document.getElementById('picker');
+  const trigger=document.getElementById('switch-repo');
+  const close=document.getElementById('close-picker');
+  const picker=window.repositoryBrowser;
+  const signout=document.getElementById('portalSignout');
+  document.getElementById('directory-title').textContent='Switch repository';
+  close.hidden=false;
+  close.onclick=()=>dialog.requestClose();
+  if(!/Mac|iPhone|iPad/.test(navigator.platform))trigger.querySelector('kbd').textContent='Ctrl K';
+  trigger.hidden=false;
+  trigger.setAttribute('aria-haspopup','dialog');
+  trigger.setAttribute('aria-controls','picker');
+  trigger.setAttribute('aria-keyshortcuts','Meta+k Control+k');
+  trigger.title='Switch repository (⌘ K / Ctrl K)';
+  let sequence=0;
+  async function show(){
+    if(document.querySelector('dialog[open]'))return;
+    const request=++sequence;
+    picker.reset();
+    dialog.showModal();
+    document.getElementById('repoFilter').focus();
+    try{
+      const r=await fetch('/state',{cache:'no-store'});
+      if(!r.ok)throw Error('Unable to load repositories. Return to the workspace to reconnect.');
+      const data=await r.json();
+      if(request===sequence)picker.update(data);
+    }catch(e){if(request===sequence)picker.error(e.message)}
+  }
+  dialog.oncancel=e=>{if(dialog.querySelector('[aria-busy=true]'))e.preventDefault()};
+  dialog.addEventListener('click',e=>{
+    const rect=dialog.getBoundingClientRect();
+    if(e.target===dialog&&(e.clientX<rect.left||e.clientX>rect.right||e.clientY<rect.top||e.clientY>rect.bottom))dialog.requestClose();
+  });
+  trigger.onclick=show;
+  document.addEventListener('keydown',e=>{
+    if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='k'&&!e.altKey&&!e.shiftKey){
+      e.preventDefault();
+      if(dialog.open)dialog.requestClose();else show();
+    }
+  });
+  signout.onclick=async()=>{
+    signout.disabled=true;
+    try{
+      const r=await fetch('/logout',{method:'POST',headers:{'Content-Type':'application/json','x-guardian-csrf':'__PORTAL_CSRF__'},body:'{}'});
+      if(!r.ok)throw Error('Could not sign out. Please retry.');
+      location.assign('/');
+    }catch(e){picker.error(e.message);signout.disabled=false}
+  };
+})();
 </script>

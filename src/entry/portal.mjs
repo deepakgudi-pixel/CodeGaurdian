@@ -1,3 +1,4 @@
+import { page } from '../ui/shell.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -145,6 +146,11 @@ function discoverLocalRepos() {
     for (const root of localRoots()) {
       let entries;
       try {
+        // Projects and projects may name the same directory on macOS.
+        const { dev, ino } = fs.statSync(root);
+        const identity = [dev, ino].join(':');
+        if (seen.has(identity)) continue;
+        seen.add(identity);
         entries = fs.readdirSync(root, { withFileTypes: true });
       } catch {
         continue;
@@ -153,8 +159,6 @@ function discoverLocalRepos() {
         if (found.length >= MAX_CANDIDATES) return;
         if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
         const full = path.join(root, entry.name);
-        if (seen.has(full)) continue;
-        seen.add(full);
         try {
           if (fs.existsSync(path.join(full, '.git'))) found.push({ path: full, name: entry.name });
         } catch {
@@ -172,6 +176,10 @@ const defaultModelKey = () =>
   !hosted && process.env.GUARDIAN_SHARE_CODE === '1'
     ? (process.env.OPENROUTER_API_KEY || null)
     : null;
+
+function repositoryBrowser() {
+  return fs.readFileSync(path.resolve(here, '..', 'ui', 'repositories.html'), 'utf8');
+}
 
 function stopWorker(session) {
   session.worker?.child.kill();
@@ -267,7 +275,6 @@ async function startWorker(session, repo) {
   let child;
 
   try {
-    stopWorker(session);
     let folder;
     const scope = repo.local
       ? `local-${crypto.createHash('sha256').update(repo.folder).digest('hex')}`
@@ -329,6 +336,9 @@ async function startWorker(session, repo) {
       });
     });
 
+    // Retain the active console until its replacement is listening.
+    if (!Array.from(sessions.values()).includes(session)) throw fail('Session expired', 401);
+    stopWorker(session);
     session.worker = { child, port: workerPort, bridge, folder, queue: Promise.resolve() };
     session.active = repo;
     session.checked = Date.now();
@@ -341,13 +351,18 @@ async function startWorker(session, repo) {
 }
 
 async function selectRepository(session, id) {
-  const list = session.cli
-    ? await cliChoices()
-    : session.oauth
-      ? await oauthChoices(session.userToken)
-      : await choices(session.userToken);
-  const repo = list.find((r) => r.id === id);
-  if (!repo) throw fail('Repository unavailable', 403);
+  const repo = session.options?.find(r => r.id === id);
+  if (!repo) throw fail('Repository unavailable. Refresh the GitHub list.', 403);
+  if (repo.cli || repo.oauth) {
+    const token = repo.cli ? await cliToken() : session.userToken;
+    const current = await ghApi('/repos/' + repo.name, token);
+    if (current.id !== repo.id) throw fail('Repository changed. Refresh the GitHub list.', 403);
+  } else {
+    const allowed = await choices(session.userToken);
+    if (!allowed.some(r => r.id === id && r.installation === repo.installation)) {
+      throw fail('Repository permission changed', 403);
+    }
+  }
   await startWorker(session, repo);
 }
 
@@ -544,8 +559,8 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (!isPost && url.pathname === '/') {
-      const html = fs
-        .readFileSync(path.resolve(here, '..', 'ui', 'landing.html'), 'utf8')
+      const html = page('landing.html')
+        .replace('<!--REPOSITORIES-->', repositoryBrowser)
         .replace('__CSRF__', session.csrf);
       return res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(html);
     }
@@ -565,6 +580,7 @@ const server = http.createServer(async (req, res) => {
       return json({
         ownerKey: Boolean(defaultModelKey()),
         local: !hosted,
+        cliList: Boolean(session.options?.[0]?.cli || session.cli),
         app: Boolean(app),
         oauthRedirect: Boolean(app?.client_id && app?.client_secret),
         deviceFlow: Boolean(app?.client_id),
@@ -802,14 +818,33 @@ const server = http.createServer(async (req, res) => {
       });
     }
 
+    if (isPost && url.pathname === '/repositories') {
+      if (session.userToken && (hosted || !body.useCli)) {
+        session.options = session.oauth ? await oauthChoices(session.userToken) : await choices(session.userToken);
+      } else {
+        if (hosted) throw fail('Sign in with GitHub in the workspace first.', 401);
+        try {
+          session.options = await cliChoices();
+        } catch {
+          throw fail('Could not list repositories. Sign in with GitHub in the workspace or run gh auth login and retry.');
+        }
+        if (!session.userToken) {
+          session.cli = true;
+          session.login = 'Local GitHub CLI';
+        }
+      }
+      return json({ count: session.options.length });
+    }
+
     if (isPost && url.pathname === '/cli') {
       if (hosted) throw fail('Companion required', 403);
+      const options = await cliChoices();
       stopWorker(session);
       session.cli = true;
       session.oauth = false;
       session.userToken = null;
       session.uid = null;
-      session.options = await cliChoices();
+      session.options = options;
       session.login = 'Local GitHub CLI';
       if (session.options.length === 1) {
         await startWorker(session, session.options[0]);
@@ -839,7 +874,10 @@ const server = http.createServer(async (req, res) => {
       if (typeof folder !== 'string' || !path.isAbsolute(folder)) {
         throw fail('Enter an absolute Git folder path');
       }
-      await startWorker(session, { local: true, folder, name: path.basename(folder) });
+      folder = fs.realpathSync(folder);
+      if (session.active?.folder !== folder) {
+        await startWorker(session, { local: true, folder, name: path.basename(folder) });
+      }
       pushRecent('local', session.active?.folder || folder);
       candidateCache = { at: 0, value: [] };
       return json({ opened: true, active: session.active?.name || '' });
@@ -884,6 +922,7 @@ const server = http.createServer(async (req, res) => {
           const portalBar = fs.readFileSync(path.resolve(here, '..', 'ui', 'portal-bar.html'), 'utf8');
           return `${chatPanel}${portalBar}</main>`;
         })
+        .replace('<!--REPOSITORIES-->', repositoryBrowser)
         .replaceAll('__PORTAL_CSRF__', session.csrf)
         .replaceAll("'x-guardian-token':approvalToken", `'x-guardian-csrf':'${session.csrf}','x-guardian-token':approvalToken`);
       return res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(html);

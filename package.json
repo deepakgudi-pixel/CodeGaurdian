@@ -1,7 +1,7 @@
 {
   "name": "code-guardian",
   "version": "1.0.0",
-  "description": "Local-first, MCP-powered defensive code review console with Tree-sitter AST checks, Git forensics, GitHub App/Device Flow onboarding, and privacy-preserving hosted telemetry.",
+  "description": "Local-first, MCP-powered web development review console with Tree-sitter AST checks, Git forensics, GitHub App/Device Flow onboarding, and privacy-preserving hosted telemetry.",
   "scripts": {
     "start": "node src/entry/portal.mjs",
     "demo": "node src/entry/demo.mjs",
@@ -34,7 +34,6 @@
   "license": "ISC",
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
-    "@renovatebot/pep440": "^5.0.1",
     "semver": "^7.8.6",
     "tree-sitter-wasms": "^0.1.13",
     "web-tree-sitter": "^0.20.8",

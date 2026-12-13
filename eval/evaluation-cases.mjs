@@ -13,9 +13,6 @@ export function syntheticCases() {
       'config["K"] = V;', 'function load(K = V) { return K; }'],
     ts: ['const K: string = V;', 'let K: string = V;', 'config.K = V as string;',
       'const config = { K: V } as const;', 'config["K"] = V as string;', 'function load(K: string = V) { return K; }'],
-    py: ['K = V', 'K: str = V', 'config.K = V', 'config = {"K": V}', 'config["K"] = V', 'def load(K=V):\n    return K'],
-    go: ['var K = V', 'const K string = V', 'func load() { config.K = V }',
-      'var config = Settings{K: V}', 'var config = map[string]string{"K": V}', 'func load() string { K := V; return K }']
   };
   const urls = [
     ['https://example.invalid', 'http://example.invalid'],
@@ -27,7 +24,7 @@ export function syntheticCases() {
   ];
   for (const [ext, templates] of Object.entries(contexts)) {
     for (const [i, template] of templates.entries()) {
-      const render = (name, value) => (ext === 'go' ? 'package demo\n' : '') +
+      const render = (name, value) =>
         template.replaceAll('K', name).replace('V', JSON.stringify(value));
       for (const [j, [safe, warn]] of urls.entries()) {
         pair(ext, 'network', i + '-' + j, render('endpoint', safe), render('endpoint', warn));
@@ -56,18 +53,16 @@ export function syntheticCases() {
       }
     }
   }
-  for (const ext of ['js','ts','py']) {
-    const py = ext === 'py';
-    const calls = py ? ['open','io.open','os.open'] : ['fs.readFile','fs.readFileSync','fs.open'];
-    const sources = py ? ['request.args["name"]','request.form["name"]','request.GET["name"]','request.cookies["name"]']
-      : ['req.query.name','request.body.name','req.params.name','request.headers.name'];
+  for (const ext of ['js','ts']) {
+    const calls = ['fs.readFile','fs.readFileSync','fs.open'];
+    const sources = ['req.query.name','request.body.name','req.params.name','request.headers.name'];
     for (const call of calls) {
       for (const [j, input] of sources.entries()) {
         for (const alias of [true,false]) {
           const render = source => {
-            const decl = py ? 'name = ' : ext === 'ts' ? 'const name: string = ' : 'const name = ';
+            const decl = ext === 'ts' ? 'const name: string = ' : 'const name = ';
             const arg = alias ? 'name' : source;
-            const flags = call === 'os.open' ? ', os.O_RDONLY' : call === 'fs.open' ? ', "r", done' :
+            const flags = call === 'fs.open' ? ', "r", done' :
               call === 'fs.readFile' ? ', done' : '';
             const body = (alias ? decl + source + '\n' : '') + call + '(' + arg + flags + ')';
             return ext === 'ts' ? 'function read(request: Request, req: Request) {\n' + body + '\n}' : body;
@@ -78,15 +73,6 @@ export function syntheticCases() {
       }
     }
   }
-  // Go path traversal pairs (sanitized filepath.Base / filepath.Rel vs raw request input)
-  for (const fn of ['os.Open', 'os.ReadFile', 'os.Create']) {
-    for (const [j, src] of ['r.URL.Query().Get("f")', 'r.FormValue("f")', 'r.PathValue("f")'].entries()) {
-      pair('go', 'paths', fn + '-' + j,
-        `package p\nimport ("net/http"; "os"; "path/filepath")\nfunc h(r *http.Request) { p := filepath.Base(${src}); _, _ = ${fn}(filepath.Join("/srv", p)) }`,
-        `package p\nimport ("net/http"; "os")\nfunc h(r *http.Request) { _, _ = ${fn}(${src}) }`);
-    }
-  }
-  // Multi-language command, deserialization, and SQL injection pairs
   for (const ext of ['js', 'ts']) {
     const header = ext === 'ts' ? 'import * as cp from "child_process";\nfunction run(req: any) {\n' : 'const cp = require("child_process");\nfunction run(req) {\n';
     pair(ext, 'injection', 'cp-exec',
@@ -96,18 +82,5 @@ export function syntheticCases() {
       `${header}  db.query("SELECT * FROM users WHERE id = ?", [req.query.id]);\n}`,
       `${header}  const q = "SELECT * FROM users WHERE name = \x27" + req.query.name + "\x27"; db.query(q);\n}`);
   }
-  for (const [id, safe, warn] of [
-    ['py-yaml', 'import yaml\ndef load_cfg(data):\n    return yaml.load(data, yaml.SafeLoader)', 'from yaml import unsafe_load\ndef load_cfg(data):\n    return unsafe_load(data)'],
-    ['py-sub', 'from subprocess import run\ndef run_safe(cmd):\n    return run(["ls", cmd])', 'from subprocess import Popen\ndef run_bad(request):\n    return Popen(request.GET["cmd"], shell=True)'],
-    ['py-sqli', 'def q_ok(cur, u):\n    query = "SELECT * FROM t" % ()\n    cur.execute(query)', 'def q_bad(cur, request):\n    tmpl = "SELECT * FROM t WHERE a = %s"\n    cur.execute(tmpl % request.GET["a"])']
-  ]) {
-    pair('py', 'injection', id, safe, warn);
-  }
-  pair('go', 'injection', 'go-exec',
-    'package p\nimport ("os/exec"; "net/http")\nfunc h(r *http.Request) { _ = exec.Command("ls", r.URL.Query().Get("f")) }',
-    'package p\nimport (osexec "os/exec"; "net/http")\nfunc h(r *http.Request) { _ = osexec.Command("sh", "-c", r.URL.Query().Get("c")) }');
-  pair('go', 'injection', 'go-sql',
-    'package p\nimport ("database/sql"; "net/http")\nfunc h(db *sql.DB, r *http.Request) { _, _ = db.Query("SELECT id FROM t WHERE k = $1", r.FormValue("k")) }',
-    'package p\nimport ("database/sql"; "fmt"; "net/http")\nfunc h(db *sql.DB, r *http.Request) { _, _ = db.Query(fmt.Sprintf("SELECT id FROM t WHERE k = %s", r.FormValue("k"))) }');
   return cases;
 }

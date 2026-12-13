@@ -10,8 +10,6 @@ import { randomUUID } from 'node:crypto';
 const output = new URL('../../.guardian-data/', import.meta.url);
 const feeds = {
   npm: { prefix: 'GHSA-', range: 'SEMVER' },
-  PyPI: { prefix: 'GHSA-', range: 'ECOSYSTEM' },
-  Go: { prefix: 'GO-', range: 'SEMVER' }
 };
 async function update(ecosystem, input) {
   const feed = feeds[ecosystem];
@@ -35,7 +33,6 @@ async function update(ecosystem, input) {
       for (const item of record.affected || []) {
         if (item.package?.ecosystem !== ecosystem) continue;
         let name = item.package.name;
-        if (ecosystem === 'PyPI') name = name.toLowerCase().replace(/[-_.]+/g, '-');
         const ranges = (item.ranges || []).filter(r => r.type === feed.range).map(r => r.events);
         if (!ranges.length && !item.versions?.length) continue;
         if (!index.has(name)) index.set(name, []);

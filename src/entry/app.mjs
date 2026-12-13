@@ -1,3 +1,6 @@
+import { webFile } from '../analysis/web-scope.mjs';
+import { page } from '../ui/shell.mjs';
+import { setTimeout as delay } from 'node:timers/promises';
 import { identify, Insights, architecture } from '../analysis/insights.mjs';
 import { draftPlan, decidePatch } from '../ai/remediation.mjs';
 import {
@@ -98,7 +101,12 @@ const saveRun = (run) =>
 
 for (const row of db.prepare('SELECT id,data FROM runs').all()) {
   const run = JSON.parse(row.data);
-  if (run.status === 'reviewing') {
+  if (run.aiPending) {
+    run.aiPending=0;
+    run.notes.push('AI review interrupted by restart');
+    run.status='finished with notes';
+    saveRun(run);
+  } else if (run.status === 'reviewing') {
     run.status = 'interrupted';
     saveRun(run);
   }
@@ -161,6 +169,7 @@ async function scan(scope) {
   }
 
   if (scope) for (const file of scope.paths) changed.add(file);
+  for (const file of changed) if (!webFile(file)) changed.delete(file);
   const scripts = [...changed].filter(scriptFile);
   let impacted = [];
   if (scripts.length) {
@@ -172,7 +181,7 @@ async function scan(scope) {
   }
   if (ciScope) {
     changed.clear();
-    for (const file of ciScope.paths) changed.add(file);
+    for (const file of ciScope.paths) if (webFile(file)) changed.add(file);
   }
   for (const file of impacted) changed.add(file);
 
@@ -216,9 +225,11 @@ async function scan(scope) {
   }
   const checkTools = toolset.filter((tool) => tool.name.startsWith('check_'));
 
+  const reviewFiles = [];
   const nextActive = new Map(active);
   const pending = new Set(incomplete);
   for (const file of changed) {
+    revisions.get(file)?.abort();
     pending.delete(file);
     if (errors.has(file)) {
       pending.add(file);
@@ -243,19 +254,6 @@ async function scan(scope) {
       for (const check of checkTools) {
         if (large && check.name !== 'check_dependencies') continue;
         findings.push(...(await callMcp(check.name, { file })));
-      }
-
-      const auto = process.env.GUARDIAN_AUTO_AI_SCAN;
-      if (!large && isAiEnabled() && !process.env.GUARDIAN_REMOTE && !ciScope &&
-          (auto === '1' || (auto === 'saves' && saved.has(file)))) {
-        try {
-          emitEvent('AI review started', file);
-          findings.push(...(await modelReview(file, toolset, callMcp, activeProviderKey())));
-          run.aiReviewed = (run.aiReviewed || 0) + 1;
-          emitEvent('AI review finished', file);
-        } catch (err) {
-          run.notes.push(`Model review incomplete: ${err.message}`);
-        }
       }
 
       for (const finding of findings) {
@@ -289,6 +287,9 @@ async function scan(scope) {
         continue;
       }
 
+      if (!large && autoReviewEnabled() && (process.env.GUARDIAN_AUTO_AI_SCAN==='1' || saved.has(file))) {
+        reviewFiles.push(file);
+      }
       if (findings.length) {
         identify(findings, source);
         nextActive.set(file, findings.map(({uid, file, line, severity, message, check, suggestion}) =>
@@ -310,12 +311,16 @@ async function scan(scope) {
     severities: run.findings.map((f) => f.severity)
   });
   if ([...changed].some(file => pending.has(file)) && run.verdict === 'ready') run.verdict = 'needs work';
+  if (!now.size || !changed.size) {
+    run.verdict = 'incomplete';
+    run.notes.push('No supported web files in this scan.');
+  }
   if (!ciScope) {
     active = nextActive;
     incomplete = pending;
     graph = nextGraph;
     overview = architecture(graph, [...now.keys()]);
-    health = insights.measure(run.id, [...active.values()].flat(), pending.size, reason);
+    health = insights.measure(run.id, [...active.values()].flat(), pending.size || Number(!now.size), reason);
     run.repositoryVerdict = health.verdict;
     insights.logAudit({
       actor: 'guardian',
@@ -330,6 +335,13 @@ async function scan(scope) {
   snapshot = entries;
   run.status = run.notes.length ? 'finished with notes' : 'finished';
 
+  if (reviewFiles.length) {
+    run.aiPending=reviewFiles.length;
+    saveRun(run);
+    emitEvent('run finished',run.verdict);
+    for (const file of reviewFiles) enqueueReview(run,file);
+    return run;
+  }
   try {
     await publish(run);
   } catch (err) {
@@ -340,6 +352,88 @@ async function scan(scope) {
   saveRun(run);
   emitEvent('run finished', run.verdict);
   return run;
+}
+
+// Serialize automatic requests without holding the watcher lock. Each job owns
+// one revision. Superseded jobs must never append to the current health state.
+let reviews = Promise.resolve();
+const revisions = new Map();
+
+function enqueueReview(run, file) {
+  const controller = new AbortController();
+  revisions.set(file, controller);
+  const job = {file, id:run.id, hash:run.hashes[file], revision:run.head, signal:controller.signal};
+  reviews = reviews.then(()=>reviewSavedFile(job))
+    .catch(error=>emitEvent('review error',error.message))
+    .finally(()=>{ if (revisions.get(file)===controller) revisions.delete(file); });
+}
+
+async function reviewSavedFile({file,id,hash,revision,signal}) {
+  function readVersion() {
+    signal.throwIfAborted();
+    const source = read(file);
+    if (head()!==revision || digest(source)!==hash) throw Error('File changed');
+    return source;
+  }
+  async function checkedTool(name,args) {
+    readVersion();
+    const result = await callMcp(name,args);
+    readVersion();
+    return result;
+  }
+  let findings, failure;
+  try {
+    readVersion();
+    emitEvent('AI review started',file);
+    findings = await modelReview(file,toolset,checkedTool,activeProviderKey(),signal);
+    if (findings.length) {
+      const history = await checkedTool('get_file_history',{file});
+      const companions = await checkedTool('find_co_changed_files',{file});
+      for (const f of findings) {
+        f.history=history;
+        f.companions=companions;
+        f.severity=policy.severity?.model ?? f.severity;
+        f.blame=await checkedTool('blame_lines',{file,line:f.line});
+      }
+    }
+  } catch (error) { failure=error; }
+
+  // A scan or approval may be holding a snapshot of the run. Reload it after
+  // that operation finishes and append without changing existing patch indices.
+  while (scanning || workspaceBusy || pendingDecisions.has(id)) await delay(30);
+  const record=db.prepare('SELECT data FROM runs WHERE id=?').get(id);
+  if (!record) return;
+  const run=JSON.parse(record.data);
+  run.aiPending--;
+  let source;
+  try { source=readVersion(); } catch { source=null; }
+  if (source===null || snapshot.get(file)?.hash!==hash || incomplete.has(file)) {
+    run.notes.push(file+' · AI review superseded by a newer revision');
+  } else if (failure) {
+    run.notes.push(file+' · Model review incomplete: '+failure.message);
+  } else {
+    run.aiReviewed=(run.aiReviewed||0)+1;
+    if (findings.length) {
+      identify(findings,source);
+      run.findings.push(...findings);
+      if (findings.some(f=>f.severity==='high')) run.verdict='blocked';
+      else if (run.verdict==='ready' && findings.some(f=>f.severity==='medium')) run.verdict='needs work';
+      const rows=findings.map(({history,companions,blame,...finding})=>finding);
+      active.set(file,[...(active.get(file)||[]),...rows]);
+      health=insights.measure(health.run,[...active.values()].flat(),incomplete.size,'AI review');
+      if (health.run===id) run.repositoryVerdict=health.verdict;
+      else if (run.verdict==='blocked') run.repositoryVerdict='blocked';
+      else if (run.verdict==='needs work' && run.repositoryVerdict==='ready') run.repositoryVerdict='needs work';
+    }
+  }
+  run.status=run.notes.length?'finished with notes':'finished';
+  saveRun(run);
+  emitEvent('run updated','AI review · '+file);
+  if (!run.aiPending) {
+    insights.logAudit({actor:'guardian',role:'scanner',action:'ai.completed',target:run.reason,
+      detail:{run:id,reviewed:run.aiReviewed||0,verdict:run.verdict}});
+    try { await publish(run); } catch(error) { emitEvent('review error',error.message); }
+  }
 }
 
 let scanning = false;
@@ -403,8 +497,7 @@ async function handle(req,res) {
     if (req.method === 'GET' && req.url === '/') {
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
       res.setHeader('Cache-Control', 'no-store');
-      let html = fs
-        .readFileSync(path.resolve(here, '..', 'ui', 'dashboard.html'), 'utf8')
+      let html = page('dashboard.html')
         .replace('<!--WORKSPACE-->', () => fs.readFileSync(path.resolve(here, '..', 'ui', 'workspace.html'), 'utf8'));
       if (!process.env.GUARDIAN_BRIDGE && !process.env.GUARDIAN_REMOTE) {
         html = html
@@ -554,7 +647,7 @@ async function handle(req,res) {
         raw += chunk;
         if (raw.length > 5000) return reply(413, 'Too large');
       }
-      const { action, uid, status, ids, level, id, index, run, key, assignee, comment, actor, role } = JSON.parse(raw);
+      const { action, uid, status, ids, team, level, id, index, run, key, assignee, comment, actor, role } = JSON.parse(raw);
       if (!health || scanning || workspaceBusy) return reply(409, 'Review in progress. Retry shortly.');
       if (run !== health.run) return reply(409, 'Scan changed. Refresh and try again.');
       const generating = action === 'plan' || action === 'explain';
@@ -606,10 +699,10 @@ async function handle(req,res) {
           };
           verify();
           const plan = await draftPlan({ targets: targets.map(f => ({ ...f, hash: snapshot.get(f.file).hash })),
-            key: activeProviderKey(sessionKey), level, head: lastHead, call: callMcp });
+            key: activeProviderKey(sessionKey), level, head: lastHead, call: callMcp, team: team===true, verify });
           verify();
           db.prepare('INSERT INTO plans VALUES(?,?)').run(plan.id, JSON.stringify(plan));
-          insights.logAudit({ ...actorMeta, action: 'plan.created', target: plan.id, detail: { files: targets.map((t) => t.file) } });
+          insights.logAudit({ ...actorMeta, action: 'plan.created', target: plan.id, detail: { agentTurns: plan.trace?.length, files: targets.map((t) => t.file) } });
         } else if (['apply','reject','revert'].includes(action)) {
           const row = db.prepare('SELECT data FROM plans WHERE id=?').get(id);
           if (!row || !Number.isSafeInteger(index)) throw Error('Unknown plan step');

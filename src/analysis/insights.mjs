@@ -1,6 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto';
 
 const weights = { high: 12, medium: 4, low: 1 };
+
+// A reciprocal tail keeps the value and slope continuous at 40 risk points.
+export function healthScore({high, medium, low}) {
+  const risk = high * weights.high + medium * weights.medium + low * weights.low;
+  return risk <= 40 ? 100 - risk : Math.max(1, Math.round(3600 / (risk + 20)));
+}
 const states = new Set(['open', 'accepted', 'false-positive', 'resolved']);
 const GENESIS_HASH = '0'.repeat(64);
 
@@ -27,7 +33,11 @@ export function identify(findings, source) {
     // Minified locks may put every dependency on the same multi-megabyte line.
     if (!hashes.has(f.line)) hashes.set(f.line, createHash('sha256')
       .update(lines[f.line - 1]?.trimEnd() ?? '').digest('hex'));
-    const key = JSON.stringify([f.file, f.check, f.message, hashes.get(f.line)]);
+    // Trace locations are display metadata. Keep the source path, but moving
+    // the same origin vertically must not turn a known finding into a new one.
+    const message = ['paths','xss'].includes(f.check)
+      ? f.message.replace(/( from .+):\d+$/, '$1') : f.message;
+    const key = JSON.stringify([f.file, f.check, message, hashes.get(f.line)]);
     const ordinal = seen.get(key) || 0;
     seen.set(key, ordinal + 1);
     f.uid = createHash('sha256').update(key).update(String(ordinal)).digest('hex');
@@ -211,13 +221,15 @@ export class Insights {
     rows.sort((a,b) => rank.indexOf(a.priority) - rank.indexOf(b.priority) ||
       Number(b.fresh) - Number(a.fresh) || b.points - a.points || a.file.localeCompare(b.file) || a.line-b.line);
     const { high, medium, low } = counts;
-    const score = incomplete ? null : Math.max(0, 100 - rows.reduce((sum,f) => sum + f.points, 0));
+    const score = incomplete ? null : healthScore(counts);
     const verdict = high ? 'blocked' : incomplete ? 'incomplete' : medium ? 'needs work' : 'ready';
     this.db.prepare('INSERT INTO scores(time,run,score,high,medium,low,reason) VALUES(?,?,?,?,?,?,?)')
       .run(Date.now(), run, score, high, medium, low, reason);
-    const history = this.db.prepare('SELECT * FROM scores ORDER BY id DESC LIMIT 60').all().reverse();
+    const history = this.db.prepare('SELECT * FROM scores ORDER BY id DESC LIMIT 60').all().reverse()
+      .map(row=>({...row, score:row.score===null ? null : healthScore(row)}));
     const cleared = this.baseline?.items.filter(f => !present.has(f.uid)) || [];
     return { run, verdict, high, medium, low, incomplete, score, history, findings: rows,
+      newHigh: rows.filter(f => f.fresh && f.points && f.severity==='high').length,
       total: high + medium + low, newCount: rows.filter(f => f.fresh && f.points).length,
       baseline: this.baseline && { time: this.baseline.time, run: this.baseline.run, cleared } };
   }

@@ -6,7 +6,7 @@
 #insights .caption{display:block;font:11px var(--font-mono);color:var(--text-muted);margin-bottom:7px;text-transform:uppercase;letter-spacing:.045em}
 #insights .big{font-size:25px;line-height:1.3;font-weight:680;letter-spacing:-.04em}
 #insights .sub,.triage small{color:var(--text-muted);font-size:12px;line-height:1.6}
-#insights .dial{width:72px;height:72px;display:grid;place-items:center;border-radius:100%;background:radial-gradient(closest-side,var(--surface) 84%,transparent 86%),conic-gradient(var(--ink) var(--score),var(--border) 0);font-size:24px;font-weight:700}
+#insights .dial{width:62px;height:62px;display:grid;place-items:center;border-radius:100%;background:radial-gradient(closest-side,var(--surface) 76%,transparent 79%),conic-gradient(var(--ink) var(--score),var(--border) 0);font-size:24px;font-weight:700}
 #insights .tabs{border-top:1px solid var(--border);padding:9px 14px;gap:6px;background:var(--surface-3)}
 #insights .tabs button{border:1px solid transparent;background:transparent;color:var(--text-muted);font-size:13px;padding:7px 11px}
 #insights .tabs button[aria-expanded=true]{background:var(--accent-dim);color:var(--accent);border-color:var(--accent-border)}
@@ -39,6 +39,23 @@
 .audit-badge.is-broken{border-color:var(--high);background:rgba(255,95,95,.12);color:var(--high)}
 @media(max-width:870px){#insights .metrics{grid-template-columns:1fr 1fr;padding:15px;gap:14px}#insights .dial{width:55px;height:55px;font-size:19px}#insights .big{font-size:20px}}
 @media(max-width:620px){#insights .map{grid-template-columns:1fr}#insights .arrow{transform:rotate(90deg)}#work-panel{padding:12px}#insights .tabs button{padding:6px}#insights .caption{font-size:10px}}
+#insights .metrics>div:first-child {flex-wrap:nowrap}
+#insights .metrics {grid-template-columns:1.08fr 1.18fr 1.16fr 1.2fr}
+@media(max-width:950px){#insights .metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:380px){#insights .metrics .dial {display:none}}
+#insights .dial {flex-shrink:0;font-size:22px;font-weight:650}
+#insights .metrics .big {font-size:22px}
+#insights .metrics>div:first-child .big {font-size:22px}
+#insights .tabs button {border-radius:8px}
+@media(max-width:620px){
+ #insights .metrics {gap:15px 10px}
+ #insights .metrics .big {font-size:18px}
+ #insights .metrics>div:first-child .big {font-size:17px}
+ #insights .dial {width:46px;height:46px;font-size:17px}
+ #insights .metrics .sub {font-size:11px}
+ #insights .tabs {gap:2px;padding:7px}
+ #insights .tabs button {font-size:12px}
+}
 </style>
 <section id="insights" hidden aria-label="Repository health">
   <div class="metrics" id="metrics"></div>
@@ -86,7 +103,7 @@
   }
   window.guardianTriage=f=>{
     const label=f.status==='resolved'?'Still detected · awaiting verification':f.priority;
-    const metaText=(f.fresh?'New':'Existing')+' · −'+f.points+' pts'+(f.assignee?' · Owner: '+f.assignee:'')+(f.comments?.length?' · '+f.comments.length+' notes':'');
+    const metaText=(f.fresh?'New':'Existing')+' · '+f.points+' risk pts'+(f.assignee?' · Owner: '+f.assignee:'')+(f.comments?.length?' · '+f.comments.length+' notes':'');
     const row=bar(el('span',label,'mini-pill '+f.severity),sub(metaText));
     row.classList.add('triage');
     if(state.local)row.append(pick('Status for '+f.file+' line '+f.line,states,f.status,v=>action('mark',{uid:f.uid,status:v})));
@@ -119,16 +136,21 @@
     const box=el('div');box.append(cap(title),el('div',value,'big '+cls),sub(caption));return box
   }
   function metrics(h){
-    const ring=el('div',h.score??'—','dial');
+    const ring=el('div','','dial');
+    ring.setAttribute('aria-hidden','true');
+    ring.title=h.score==null?'Incomplete review':h.score+' out of 100';
     ring.style.setProperty('--score',(h.score??0)+'%');
     ring.style.setProperty('--ink',h.high?'var(--high)':h.medium?'var(--medium)':'var(--accent)');
     const meta=verdictMeta[h.verdict];
-    const trend=el('div');trend.append(cap('Risk history'),chart(h.history,true));
+    const trend=el('div');
+    trend.append(cap('Risk history'));
+    if(h.history.length>1)trend.append(chart(h.history,true));
+    else trend.append(sub('The trend appears after the next review.'));
     const baseline=h.baseline;
-    $('metrics').replaceChildren(bar(ring,metric('Security score',h.score==null?'Pending':'/ 100',h.incomplete?h.incomplete+' incomplete':'Latest review')),
-      metric('Repository health',meta.label,h.high+' high · '+h.medium+' medium · '+h.low+' low',meta.cls),
+    $('metrics').replaceChildren(bar(ring,metric('Health score',h.score==null?'Pending':h.score+' / 100',h.incomplete?h.incomplete+' incomplete':h.total+' open findings')),
+      metric('Web project health',meta.label,h.high+' high · '+h.medium+' medium · '+h.low+' low',meta.cls),
       trend,metric(baseline?'Since scan #'+baseline.run:'No baseline',baseline?h.newCount+' new':'Pending',
-      baseline?baseline.cleared.length+' no longer detected':'Waiting for a complete scan'));
+      baseline?h.newHigh+' new high · '+(h.total-h.newCount)+' existing · '+baseline.cleared.length+' cleared':'Waiting for a complete scan'));
   }
   function queue(panel,h){
     const controls=bar();controls.classList.add('split');
@@ -184,7 +206,7 @@
     }
   }
   function historyPanel(panel,h){
-    panel.append(el('h3','Score history'),sub('100 minus 12 per high, 4 per medium and 1 per low finding, with a minimum of 0. False positives cost 0. Incomplete reviews have no score.'),chart(h.history));
+    panel.append(el('h3','Score history'),sub('High, medium and low findings add 12, 4 and 1 risk points respectively. The first 40 reduce the score one for one. After that, the curve flattens so larger backlogs remain distinguishable. A high finding always blocks readiness. False positives are excluded. Incomplete reviews have no score.'),chart(h.history));
     const rows=el('div','','rows');
     for(const p of h.history.slice().reverse()){
       const detail=el('div','','row');
@@ -225,7 +247,10 @@
     const controls=bar(el('h3','Remediation plan'),level());
     const generate=btn('Draft plan',()=>action('plan',{ids:[...chosen.values()]}),'btn-primary');
     generate.disabled=!state.aiEnabled||!chosen.size||busy;
-    controls.append(generate);
+    const team=btn('Run agent review',()=>action('plan',{ids:[...chosen.values()],team:true}),'btn-secondary');
+    team.disabled=generate.disabled;
+    controls.append(generate,team);
+    if(state.aiEnabled)panel.append(sub('Agent review uses up to six OpenRouter requests. The planner sets a strategy, the reviewer delegates fixes and can request one revision.'));
     panel.append(controls,el('p',state.aiEnabled?'Choose up to six files. '+state.provider+' receives a redacted excerpt for each selected line. Approve edits individually.':'Connect OpenRouter in AI Chat to generate plans.'));
     const list=el('div','','rows');
     list.style.maxHeight='230px';
@@ -249,6 +274,9 @@
     plan.steps.forEach((step,index)=>{
       const section=el('article','','row');
       section.append(el('code',step.file+':'+step.line),el('p',step.why),sub('Check · '+step.verify));
+      for(const event of plan.trace||[]){
+        if(event.index===index)section.append(sub(event.role+' · '+event.decision+' — '+event.reason));
+      }
       if(step.patch){
         section.append(patchView(step.patch.diff));
         const actions=bar(el('strong',step.patch.status));

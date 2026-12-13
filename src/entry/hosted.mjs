@@ -1,3 +1,4 @@
+import { page } from '../ui/shell.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
@@ -144,7 +145,7 @@ http
 
       if (req.url === '/') {
         res.setHeader('Content-Type', 'text/html; charset=utf-8');
-        res.end(fs.readFileSync(new URL('../ui/dashboard.html', import.meta.url)));
+        res.end(page('dashboard.html'));
         return;
       }
 

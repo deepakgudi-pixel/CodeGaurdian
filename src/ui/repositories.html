@@ -1,0 +1,203 @@
+<section id="repos" aria-label="Repository browser">
+  <div class="directory-head">
+    <h2 id="directory-title">Repositories</h2>
+    <span id="repoCount" aria-live="polite"></span>
+    <button id="close-picker" type="button" aria-label="Close repository picker" hidden>✕</button>
+  </div>
+  <label class="directory-search">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+    <input id="repoFilter" type="search" placeholder="Search repositories…" aria-label="Search repositories" autocomplete="off" spellcheck="false">
+    <kbd>/</kbd>
+  </label>
+  <div id="sources" role="group" aria-label="Repository source"></div>
+  <div id="repoNotice" role="status">Loading repositories…</div>
+  <div id="repoList" aria-label="Repositories" role="group"></div>
+</section>
+<style>
+#repos {min-width:0; align-self:start; border-radius:16px; background:var(--surface);border:1px solid var(--border);overflow:hidden}
+#repos button {box-shadow:none;transform:none;background:none;border:1px solid transparent;color:var(--text-soft);font:500 13px var(--font-sans);min-height:34px;padding:6px 11px}
+#repos button:hover {background:var(--surface-2);color:var(--text)}
+#repos button:focus-visible {outline:2px solid var(--accent);outline-offset:-2px}
+.directory-head {display:flex;gap:10px;align-items:center;padding:20px 22px 16px}
+.directory-head h2 {margin:0;font-size:19px;letter-spacing:-.035em}
+#repoCount {font:12px var(--font-mono);color:var(--text-muted)}
+#close-picker {margin-left:auto}
+.directory-search {margin:0 20px;position:relative;display:flex;align-items:center;color:var(--text-muted)}
+.directory-search svg {position:absolute;left:14px}
+#repos #repoFilter {width:100%;max-width:none;min-width:0;min-height:44px;padding:10px 42px;border-radius:10px;background:var(--surface-3);border:1px solid var(--border-strong);font:14px var(--font-sans);color:var(--text)}
+#repos #repoFilter:focus {outline:2px solid var(--accent);outline-offset:1px}
+.directory-search kbd {position:absolute;right:12px;border:1px solid var(--border);border-radius:5px;padding:2px 6px;font:12px var(--font-mono)}
+.directory-search:focus-within kbd {display:none}
+#sources {display:flex;gap:4px;padding:14px 18px;flex-wrap:wrap}
+#sources button {border-radius:8px;color:var(--text-muted)}
+#sources button[aria-pressed=true] {background:var(--accent-dim);color:var(--accent);border-color:var(--accent-border)}
+#repoList {max-height:min(56dvh,600px);overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}
+.repo-entry {display:flex;align-items:center;border-top:1px solid var(--border);padding-right:10px}
+.repo-entry:hover,.repo-entry:focus-within {background:var(--surface-2)}
+#repos .repo-choice {flex:1;display:flex;justify-content:flex-start;text-align:left;gap:14px;align-items:center;min-width:0;min-height:74px;padding:13px 20px;border-radius:0}
+.repo-choice::before {content:"";width:36px;height:36px;flex:none;border-radius:10px;background:var(--accent-dim) center no-repeat;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2377eacc' stroke-width='1.7' stroke-linejoin='round'%3E%3Cpath d='M2 6q0-2 2-2h5l3 3h8q2 0 2 2v9q0 2-2 2H4q-2 0-2-2zM2 10h20'/%3E%3C/svg%3E");background-size:19px}
+.repo-choice.remote::before {background-color:#28263e;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23b7a7ff' stroke-width='1.7'%3E%3Ccircle cx='6' cy='5' r='3'/%3E%3Ccircle cx='6' cy='19' r='3'/%3E%3Ccircle cx='18' cy='5' r='3'/%3E%3Cpath d='M6 8v8M18 8q0 6-12 6'/%3E%3C/svg%3E")}
+.repo-choice::after {content:"›";color:var(--text-muted);font-size:21px}
+.repo-info {min-width:0;flex:1}
+.repo-info strong,.repo-info small {display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.repo-info strong {font-size:15px;font-weight:600;color:var(--text)}
+.repo-info small {font:12px/1.5 var(--font-mono);margin-top:4px;color:var(--text-muted)}
+.repo-tag {color:var(--text-muted);font-size:12px}
+.repo-tag.current {color:var(--accent)}
+#repoNotice:not(:empty) {padding:18px 22px;color:var(--text-soft);font-size:14px;overflow-wrap:anywhere;border-top:1px solid var(--border)}
+#repos[aria-busy=true] button {cursor:progress;opacity:.65}
+@media(max-width:540px){
+ .directory-head {padding:15px}
+ .directory-search {margin:0 14px}
+ .directory-search kbd {display:none}
+ #sources {padding:10px;gap:0}
+ #sources button {padding:6px 9px}
+ #repos .repo-choice {padding:10px 12px;gap:9px;min-height:68px}
+ .repo-choice::before {width:30px;height:30px}
+ .repo-tag:not(.current) {display:none}
+ .repo-entry {padding-right:3px}
+ #repos #repoFilter {font-size:16px;padding-right:10px}
+}
+</style>
+<script>
+(() => {
+  const root=document.getElementById('repos');
+  const field=root.querySelector('#repoFilter'), list=root.querySelector('#repoList');
+  const notice=root.querySelector('#repoNotice'), sources=root.querySelector('#sources');
+  const modal=root.closest('dialog');
+  let state, source='All', busy=false;
+  const node=(tag,cls,text)=>{
+    const n=document.createElement(tag);
+    n.className=cls;
+    if(text)n.textContent=text;
+    return n;
+  };
+  const button=(label,cls,action)=>{
+    const b=node('button',cls,label);
+    b.type='button';
+    b.onclick=action;
+    return b;
+  };
+  async function perform(row,forget=false){
+    if(busy)return;
+    if(row.current&&!forget){
+      if(modal)modal.close();
+      else location.assign('/review');
+      return;
+    }
+    busy=true;
+    root.setAttribute('aria-busy','true');
+    if(modal)modal.querySelector('footer').inert=true;
+    notice.textContent=forget?'Updating recent repositories…':'Opening '+row.name+'…';
+    try{
+      const url=forget?'/recent/forget':row.path?'/local':'/select';
+      const body=forget?{kind:row.path?'local':'repos',value:row.path||row.name}:row.path?{path:row.path}:{id:row.id};
+      const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json','x-guardian-csrf':state.csrf},body:JSON.stringify(body)});
+      const data=await r.json();
+      if(!r.ok)throw Error(data.error||data);
+      if(!forget){location.assign('/review');return}
+      const recent=row.path?state.recentLocal:state.recentRepos;
+      const index=recent.indexOf(row.path||row.name);
+      if(index>=0)recent.splice(index,1);
+      draw();
+      field.focus();
+    }catch(error){notice.textContent=error.message}
+    finally{busy=false;root.removeAttribute('aria-busy');if(modal)modal.querySelector('footer').inert=false}
+  }
+  function draw(){
+    if(!state)return;
+    const rows=[];
+    const folders=new Set([state.activeLocal,...state.recentLocal,...state.localCandidates.map(r=>r.path)].filter(Boolean));
+    for(const path of folders){
+      const parts=path.split('/').filter(Boolean);
+      const meta=parts.length>3?'…/'+parts.slice(-3).join('/'):path;
+      rows.push({path,name:parts.at(-1)||path,current:path===state.activeLocal,
+        recent:state.recentLocal.includes(path),type:'Local',meta});
+    }
+    for(const repo of state.options){
+      const meta=['GitHub',repo.language,repo.private?'Private':'Public',repo.archived?'Archived':'',
+        repo.updatedAt?'Updated '+new Date(repo.updatedAt).toLocaleDateString():''].filter(Boolean).join(' · ');
+      rows.push({...repo,type:'GitHub',meta,current:!state.activeLocal&&repo.name===state.active,recent:state.recentRepos.includes(repo.name)});
+    }
+    const q=field.value.trim().toLowerCase();
+    const matches=rows.filter(r=>(source==='All'||(source==='Recent'?r.recent:r.type===source))&&
+      [r.name,r.meta,r.path,r.description].join(' ').toLowerCase().includes(q));
+    matches.sort((a,b)=>Number(b.current)-Number(a.current)||Number(b.recent)-Number(a.recent));
+    root.querySelector('#repoCount').textContent=String(matches.length);
+    list.replaceChildren();
+    list.scrollTop=0;
+    for(const row of matches){
+      const entry=node('div','repo-entry');
+      const open=button('', 'repo-choice'+(row.path?'':' remote'),()=>perform(row));
+      open.title=row.path||row.description||row.name;
+      if(row.current)open.setAttribute('aria-current','true');
+      const info=node('span','repo-info');
+      info.append(node('strong','',row.name),node('small','',row.meta));
+      open.append(info,node('span','repo-tag'+(row.current?' current':''),row.current?'Current':row.recent?'Recent':row.type));
+      entry.append(open);
+      if(row.recent){
+        const remove=button('×','forget',()=>perform(row,true));
+        remove.title='Remove '+row.name+' from recent';
+        remove.setAttribute('aria-label',remove.title);
+        entry.append(remove);
+      }
+      list.append(entry);
+    }
+    notice.textContent=matches.length?'':q?'No matching repositories. Try another name or source.':
+      source==='Recent'?'Repositories you open will appear here.':source==='GitHub'?'Connect GitHub in the workspace to list accessible repositories.':'Choose a local folder or connect GitHub to get started.';
+    for(const b of sources.children){
+      if(b.classList.contains('refresh-github'))b.hidden=source!=='GitHub';
+      else b.setAttribute('aria-pressed',String(b.textContent===source));
+    }
+  }
+  async function loadGitHub(useCli=state.cliList){
+    if(busy)return;
+    busy=true;
+    root.setAttribute('aria-busy','true');
+    notice.textContent='Loading GitHub repositories…';
+    try{
+      const r=await fetch('/repositories',{method:'POST',headers:{'Content-Type':'application/json','x-guardian-csrf':state.csrf},body:JSON.stringify({useCli})});
+      const result=await r.json();
+      if(!r.ok)throw Error(result.error||'Reconnect GitHub in the workspace.');
+      const response=await fetch('/state',{cache:'no-store'});
+      if(!response.ok)throw Error('Reopen the workspace to reconnect.');
+      update(await response.json());
+      if(!state.options.length)notice.textContent='No repositories available. Check GitHub installation access in the workspace.';
+      field.focus();
+    }catch(e){notice.textContent=e.message}
+    finally{busy=false;root.removeAttribute('aria-busy')}
+  }
+  function update(data){
+    state=data;
+    const labels=data.local?['All','Recent','Local','GitHub']:['All','Recent','GitHub'];
+    sources.replaceChildren(...labels.map(label=>button(label,'',()=>{
+      if(busy)return;
+      source=label;
+      draw();
+      if(label==='GitHub'&&!state.options.length)loadGitHub();
+    })));
+    sources.append(button('Refresh','refresh-github',()=>loadGitHub()));
+    if(data.local&&data.login&&data.login!=='Local GitHub CLI'){
+      sources.append(button(data.cliList?'App repos':'All via CLI','refresh-github',()=>loadGitHub(!data.cliList)));
+    }
+    draw();
+  }
+  field.oninput=()=>{if(!busy)draw()};
+  root.addEventListener('keydown',e=>{
+    if(e.isComposing||busy)return;
+    const items=[field,...list.querySelectorAll('.repo-choice')];
+    const i=items.indexOf(e.target);
+    if(i===-1)return;
+    if(e.key==='Enter'&&i===0){e.preventDefault();items[1]?.click()}
+    if(e.key==='ArrowDown'||e.key==='ArrowUp'){
+      e.preventDefault();items[Math.max(0,Math.min(items.length-1,i+(e.key==='ArrowDown'?1:-1)))].focus();
+    }
+  });
+  document.addEventListener('keydown',e=>{
+    if(e.key==='/'&&!e.metaKey&&!e.ctrlKey&&!e.altKey&&!e.target.matches('input,textarea,select,[contenteditable]')&&(!modal||modal.open)){
+      e.preventDefault();field.focus();
+    }
+  });
+  window.repositoryBrowser={update,reset(){source='All';field.value='';list.replaceChildren();sources.replaceChildren();state=null;notice.textContent='Loading repositories…'},error(text){notice.textContent=text}};
+})();
+</script>

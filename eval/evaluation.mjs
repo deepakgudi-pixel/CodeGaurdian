@@ -6,7 +6,7 @@ export const fingerprint = value => createHash('sha256').update(JSON.stringify(v
 export function language(file) {
   const ext = path.extname(file).slice(1).toLowerCase();
   return ({ js:'JavaScript', jsx:'JavaScript', mjs:'JavaScript', cjs:'JavaScript',
-    ts:'TypeScript', tsx:'TypeScript', py:'Python', go:'Go' })[ext] || ext || 'unknown';
+    ts:'TypeScript', tsx:'TypeScript', mts:'TypeScript', cts:'TypeScript', html:'HTML', css:'CSS' })[ext] || ext || 'unknown';
 }
 
 export function metrics(rows) {

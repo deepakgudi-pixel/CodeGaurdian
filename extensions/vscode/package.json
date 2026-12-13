@@ -82,7 +82,7 @@
             "secrets",
             "injection",
             "paths",
-            "dom",
+            "xss",
             "network",
             "error_handling"
           ],

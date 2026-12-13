@@ -14,10 +14,10 @@ import { syntax } from '../src/analysis/checks.mjs';
 const fromRoot = (rel) => fileURLToPath(new URL(`../${rel}`, import.meta.url));
 
 test('Tree-sitter loads every launch grammar', async () => {
-  for (const ext of ['py', 'js', 'tsx', 'ts', 'html', 'css', 'go', 'java', 'rs', 'cs', 'c', 'cpp', 'kt', 'php', 'bash']) {
+  for (const ext of ['js','cjs','mjs','jsx','tsx','ts','mts','cts','html','css']) {
     await syntax(`a.${ext}`, '');
   }
-  assert.ok((await syntax('a.py', 'def f(:')).length > 0);
+  assert.ok((await syntax('a.ts', 'const = ;')).length > 0);
 });
 
 test('repository read boundary rejects traversal, .git, symlinks, and binary files', async (t) => {
@@ -27,18 +27,18 @@ test('repository read boundary rejects traversal, .git, symlinks, and binary fil
   fs.mkdirSync(repo);
   fs.writeFileSync(outside, 'top-secret');
   execFileSync('git', ['init', '-q'], { cwd: repo });
-  fs.writeFileSync(path.join(repo, 'ok.txt'), 'hello\n');
-  fs.writeFileSync(path.join(repo, 'bin.dat'), Buffer.from([0x61, 0x00, 0x62]));
-  fs.symlinkSync(outside, path.join(repo, 'link.txt'));
+  fs.writeFileSync(path.join(repo, 'ok.js'), 'hello\n');
+  fs.writeFileSync(path.join(repo, 'bin.js'), Buffer.from([0x61, 0x00, 0x62]));
+  fs.symlinkSync(outside, path.join(repo, 'link.js'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
 
   process.env.GUARDIAN_REPO = repo;
   const { read } = await import(`../src/mcp/repo.mjs?scope=${Date.now()}`);
-  assert.equal(read('ok.txt'), 'hello\n');
+  assert.equal(read('ok.js'), 'hello\n');
   assert.throws(() => read('../secret.txt'), /Outside review scope/);
   assert.throws(() => read('.git/HEAD'), /Outside review scope/);
-  assert.throws(() => read('link.txt'), /Outside review scope/);
-  assert.throws(() => read('bin.dat'), /Binary file/);
+  assert.throws(() => read('link.js'), /Outside review scope/);
+  assert.throws(() => read('bin.js'), /Binary file/);
 });
 
 test('free reviewer and fixer roles, with scrubbed context', async () => {
@@ -94,7 +94,7 @@ test('local watcher, approval, staleness, revert, commit, push, PR and hosted de
 
   const git = (...args) =>
     execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
-  const f = path.join(repo, 'sample.unknown');
+  const f = path.join(repo, '.env.example');
   const initial = 'api_key = "synthetic-private"\nvalue = 1   \n';
 
   git('init', '-q');
@@ -239,16 +239,16 @@ test('local watcher, approval, staleness, revert, commit, push, PR and hosted de
     assert.match(fs.readFileSync(sum, 'utf8'), /blocked/);
   }
 
-  const unrelated = path.join(repo, 'readme.md');
-  fs.writeFileSync(unrelated, 'Welcome');
+  const unrelated = path.join(repo, 'styles.css');
+  fs.writeFileSync(unrelated, 'body {}');
   const clean = await getRun('save', save.id);
   assert.equal(clean.verdict, 'ready');
-  assert.deepEqual(clean.files, ['readme.md']);
+  assert.deepEqual(clean.files, ['styles.css']);
   assert.equal(clean.repositoryVerdict, 'blocked');
   const { health } = await data();
   assert.equal(health.verdict, 'blocked');
   assert.equal(health.high, 1);
-  assert.equal(health.findings[0].file, 'sample.unknown');
+  assert.equal(health.findings[0].file, '.env.example');
   fs.writeFileSync(f, 'value = 1\n');
   const fixed = await getRun('save', clean.id);
   assert.equal(fixed.repositoryVerdict, 'ready');
@@ -291,7 +291,7 @@ test('local watcher, approval, staleness, revert, commit, push, PR and hosted de
   }
   assert.ok(hosted.runs.some(r => r.verdict === 'ready' && r.repositoryVerdict === 'blocked'));
   assert.ok(hosted.runs.filter(r => r.reason.startsWith('GitHub')).every(r => !r.repositoryVerdict));
-  assert.doesNotMatch(JSON.stringify(hosted), /synthetic-private|sample\.unknown|Tester|api_key|title\.ts|view\.js/);
+  assert.doesNotMatch(JSON.stringify(hosted), /synthetic-private|\.env\.example|Tester|api_key|title\.ts|view\.js/);
 });
 
 test('portal local manifest works without GUARDIAN_WEBHOOK_URL and supports Client ID Device Flow', { timeout: 20000 }, async (t) => {
@@ -354,7 +354,16 @@ test('portal local manifest works without GUARDIAN_WEBHOOK_URL and supports Clie
   assert.equal(manifestPayload.manifest.hook_attributes.active, false);
   assert.equal(manifestPayload.manifest.public, false);
 
-  startPortal(19440, { GUARDIAN_GITHUB_CLIENT_ID: 'Iv1.1234567890abcdef' });
+  const projects = path.join(dir, 'Projects');
+  const roots = ['atlas', 'billing'].map(name => path.join(projects, name));
+  for (const root of roots) {
+    fs.mkdirSync(root, { recursive: true });
+    execFileSync('git', ['init', '-q'], { cwd: root });
+    fs.writeFileSync(path.join(root, 'package.json'), '# Example');
+    execFileSync('git', ['add', '.'], { cwd: root });
+    execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=t@example.com', 'commit', '-qm', 'Sample'], { cwd: root });
+  }
+  startPortal(19440, { HOME: dir, GUARDIAN_GITHUB_CLIENT_ID: 'Iv1.1234567890abcdef' });
   await waitUp('http://127.0.0.1:19440/');
   const res2 = await fetch('http://127.0.0.1:19440/');
   const cookie2 = res2.headers.get('set-cookie').split(';')[0];
@@ -365,6 +374,23 @@ test('portal local manifest works without GUARDIAN_WEBHOOK_URL and supports Clie
   assert.ok(Array.isArray(state.localCandidates));
   assert.ok(Array.isArray(state.recentLocal));
   assert.ok(Array.isArray(state.recentRepos));
+
+  await t.test('repository browser switches workers and preserves the active review on failure', async () => {
+    assert.deepEqual(state.localCandidates.map(r=>r.name).sort(), ['atlas','billing']);
+    const origin = 'http://127.0.0.1:19440';
+    const headers = { cookie: cookie2, origin, 'x-guardian-csrf': state.csrf, 'content-type': 'application/json' };
+    const open = folder => fetch(origin + '/local', {method:'POST', headers, body:JSON.stringify({path:folder})});
+    const get = route => fetch(origin + route, {headers});
+    assert.match(await res2.text(), /id="repoFilter"/);
+    assert.equal((await open(roots[0])).status, 200);
+    assert.match(await (await get('/review')).text(), /id="picker"/);
+    assert.equal((await open(projects)).ok, false);
+    assert.equal((await (await get('/api')).json()).repo, 'atlas');
+    assert.equal((await open(roots[1])).status, 200);
+    assert.equal((await (await get('/api')).json()).repo, 'billing');
+    const switched = await (await get('/state')).json();
+    assert.deepEqual(switched.recentLocal, roots.map(r=>fs.realpathSync(r)).reverse());
+  });
 
   // Sign-out is CSRF-protected, expires the cookie, and retires the session.
   const logoutUrl = 'http://127.0.0.1:19440/logout';
@@ -398,7 +424,7 @@ test('multi-turn repo-wide and file-scoped chat scrubs secrets and supplies MCP 
       ok: true,
       json: async () => ({
         model: 'openrouter/free',
-        choices: [{ message: { content: 'Use secret storage at `policy.orbit:2`.' } }]
+        choices: [{ message: { content: 'Use secret storage at `.env.example:2`.' } }]
       })
     };
   };
@@ -406,7 +432,7 @@ test('multi-turn repo-wide and file-scoped chat scrubs secrets and supplies MCP 
   try {
     const call = async (name, args) => {
       if (name === 'review_code') {
-        return args.file === 'README.md'
+        return args.file === 'package.json'
           ? [[1, '# Demo Repo'], [2, 'Handles billing.']]
           : [[1, 'mode = "review"'], [2, 'api_key = "secret-value-123"']];
       }
@@ -422,18 +448,18 @@ test('multi-turn repo-wide and file-scoped chat scrubs secrets and supplies MCP 
           { role: 'assistant', content: 'Hello!' },
           { role: 'user', content: 'What does this repo do?' }
         ],
-        allFiles: ['README.md', 'policy.orbit'],
-        findings: [{ file: 'policy.orbit', line: 2, severity: 'high', check: 'secrets', message: 'Hardcoded key', suggestion: 'Use env' }],
+        allFiles: ['package.json', '.env.example'],
+        findings: [{ file: '.env.example', line: 2, severity: 'high', check: 'secrets', message: 'Hardcoded key', suggestion: 'Use env' }],
         key: 'mock-key'
       },
       call
     );
-    assert.match(repoReply.answer, /policy\.orbit:2/);
+    assert.match(repoReply.answer, /\.env\.example:2/);
     assert.ok(captured[0].messages.some((m) => m.content.includes('Whole repository')));
 
     const fileReply = await answer(
       {
-        file: 'policy.orbit',
+        file: '.env.example',
         line: 2,
         question: 'Explain line 2',
         key: 'mock-key'
@@ -464,6 +490,9 @@ test('metadata cache handles same-size edits, forced verification and removal', 
   const { takeSnapshot } = await import('../src/mcp/snapshot.mjs');
   const file = path.join(dir, 'example.js');
   fs.writeFileSync(file, 'let a=1');
+  for (const name of ['server.py','server.go','main.java','README.md','go.sum','requirements.txt']) {
+    fs.writeFileSync(path.join(dir,name),'outside web scope');
+  }
   const first = takeSnapshot();
   assert.equal(first.reads, 1);
   assert.equal(takeSnapshot(first.entries).reads, 0);
@@ -629,7 +658,7 @@ test('OpenRouter plans scrub excerpts and constrain targets', async t => {
   assert.equal(calls.length,2);
 });
 
-test('cross-file JS and Python origins, importer refresh and trusted globals', async () => {
+test('cross-file JavaScript origins and trusted globals', async () => {
   const { moduleInfo, plugins } = await import('../src/analysis/checks.mjs');
   const { ModuleGraph } = await import('../src/analysis/flow.mjs');
   const graph = new ModuleGraph();
@@ -637,41 +666,16 @@ test('cross-file JS and Python origins, importer refresh and trusted globals', a
     'source.ts': 'export default request.query.name;',
     'bridge.ts': "export { default as label } from './source';",
     'view.ts': "import { label } from './bridge'; el.innerHTML = label;",
-    'data.py': "def filename():\n    return request.args['name']",
-    'reader.py': 'from data import filename as get_name\nopen(get_name())'
   };
   const updates = new Map();
   for (const [file, source] of Object.entries(sources)) updates.set(file, await moduleInfo(file, source));
   graph.update(updates);
   assert.match((await plugins.xss.run('view.ts', sources['view.ts'], { graph }))[0][2], /source\.ts:1/);
-  const paths = () => plugins.paths.run('reader.py', sources['reader.py'], { graph });
-  assert.match((await paths())[0][2], /data\.py:2/);
-  assert.deepEqual(graph.update(new Map([['data.py', await moduleInfo('data.py', 'def filename():\n    return "example"')]])), ['reader.py']);
-  assert.deepEqual(await paths(), []);
   const check = source => plugins.xss.run('view.ts', source, { htmlPolicy: { functions: ['clean'], tags: ['safe'] } });
   assert.deepEqual(await check('el.innerHTML = clean(input); el.innerHTML = safe`<p>${input}</p>`;'), []);
   assert.equal((await check('function render(clean) { el.innerHTML = clean(input); }')).length, 1);
 });
 
-test('Go and Python dependency pins and prerelease intervals', async () => {
-  const { pinnedVersions, affected } = await import('../src/analysis/dependencies.mjs');
-  const versions = await import('@renovatebot/pep440');
-  const pins = (file, text) => {
-    const rows = [];
-    pinnedVersions(file, text, (name, version) => rows.push([name, version]));
-    return rows;
-  };
-  assert.deepEqual(pins('go.mod', 'require site/a v1.0.0\nrequire (\n site/b v2.0.0 // indirect\n)'),
-    [['site/a','1.0.0'],['site/b','2.0.0']]);
-  assert.deepEqual(pins('requirements.txt','a[b]==1.2rc1\nb>=3'), [['a','1.2rc1']]);
-  for (const file of ['uv.lock','poetry.lock']) {
-    assert.deepEqual(pins(file,'[[package]]\nname = "a"\nversion = "1.2"'), [['a','1.2']]);
-  }
-  assert.deepEqual(pins('Pipfile.lock','{"default":{"a":{"version":"==1.2"}}}'), [['a','1.2']]);
-  const advisory = { ranges: [[{ introduced: '1.2b1' }, { fixed: '1.2' }]] };
-  assert.equal(affected('1.2rc1', advisory, versions), true);
-  assert.equal(affected('1.2', advisory, versions), false);
-});
 
 test('Phase 1 control-flow guards, class methods, closures, and cross-domain sanitizers', async () => {
   const { plugins, moduleInfo } = await import('../src/analysis/checks.mjs');
@@ -747,64 +751,7 @@ test('Phase 1 control-flow guards, class methods, closures, and cross-domain san
     fs.readFile(target, () => {});
   `)).length, 1);
 
-  // Python & Go multi-language intelligence (paths, injection, XSS, cross-file Go)
-  const pySafe = `
-import os
-from pathlib import Path
-def read_doc(request):
-    safe = os.path.basename(request.args["file"])
-    return Path("/srv", safe).read_text()
-  `;
-  assert.deepEqual(await plugins.paths.run('views.py', pySafe), []);
-  assert.equal((await plugins.paths.run('bad.py', `
-from pathlib import Path
-def read_doc(request):
-    p = Path(request.args["file"])
-    return p.read_text()
-  `)).length, 1);
-  assert.equal((await plugins.injection.run('sql.py', `
-def find(request, cur):
-    q = f"SELECT * FROM users WHERE name = {request.args['name']}"
-    cur.execute(q)
-  `)).length, 1);
-  assert.deepEqual(await plugins.injection.run('safe_cmd.py', `
-import subprocess, yaml
-def run(data):
-    subprocess.run(["echo", "ok"], shell=False)
-    return yaml.load(data, Loader=yaml.SafeLoader)
-  `), []);
-
-  const goGraph = new ModuleGraph();
-  const goFiles = {
-    'helper/files.go': `package helper
-import "path/filepath"
-func SafeJoin(name string) string {
-  return filepath.Base(name)
-}
-func UnsafeName(r *http.Request) string {
-  return r.URL.Query().Get("f")
-}`,
-    'main.go': `package main
-import (
-  "os"
-  "app/helper"
-)
-func handler(r *http.Request) {
-  clean := helper.SafeJoin(r.URL.Query().Get("f"))
-  os.ReadFile(clean)
-  bad := helper.UnsafeName(r)
-  os.Open(bad)
-}`
-  };
-  const goSummaries = new Map();
-  for (const [f, s] of Object.entries(goFiles)) goSummaries.set(f, await moduleInfo(f, s));
-  goGraph.update(goSummaries);
-  const goFindings = await plugins.paths.run('main.go', goFiles['main.go'], { graph: goGraph });
-  assert.equal(goFindings.length, 1);
-  assert.equal(goFindings[0][0], 10);
-  assert.match(goFindings[0][2], /helper\/files\.go/);
-
-  // Network AST comment/regex/XMLNS filtering & new lockfiles (yarn.lock, pnpm-lock.yaml, go.sum)
+  // Network AST comment/regex/XMLNS filtering & new lockfiles (yarn.lock, pnpm-lock.yaml)
   assert.deepEqual(await plugins.network.run('net.ts', `
     // docs: http://example.com
     const isHttp = /^http:\\/\\//.test(url) || url.startsWith("http://");
@@ -814,12 +761,9 @@ func handler(r *http.Request) {
 
   const { dependencyFindings, pinnedVersions } = await import('../src/analysis/dependencies.mjs');
   const { lockFile } = await import('../src/mcp/repo.mjs');
-  assert.ok(lockFile('yarn.lock') && lockFile('pnpm-lock.yaml') && lockFile('go.sum'));
+  assert.ok(lockFile('yarn.lock') && lockFile('pnpm-lock.yaml'));
   assert.ok(dependencyFindings('yarn.lock', 'lodash@^4.17.15:\n  version "4.17.20"').some(f => f[2].includes('GHSA-35jh-r3h4-6jhm')));
   assert.ok(dependencyFindings('pnpm-lock.yaml', 'lockfileVersion: 9.0\npackages:\n  lodash@4.17.20:\n    resolution: {}').some(f => f[2].includes('GHSA-35jh-r3h4-6jhm')));
-  const goSumPins = [];
-  pinnedVersions('go.sum', 'golang.org/x/text v0.3.7/go.mod h1:x', (n, v) => goSumPins.push([n, v]));
-  assert.deepEqual(goSumPins, [['golang.org/x/text', '0.3.7']]);
 });
 
 test('Phase 1 handles TS type assertions, aliased/destructured imports, DDL/template SQL, script XSS, and safe guards', async () => {
@@ -844,40 +788,6 @@ test('Phase 1 handles TS type assertions, aliased/destructured imports, DDL/temp
   const pathHits = await plugins.paths.run('routes.ts', tsPaths);
   assert.deepEqual(pathHits.map(f => f[0]).sort((a, b) => a - b), [7, 8, 10]);
 
-  const pyInj = `
-    from subprocess import Popen, capture_output
-    import yaml
-    class View:
-        def get(self, request):
-            cmd = request.GET.get('cmd')
-            Popen(cmd, shell=True)
-            capture_output(cmd)
-            capture_output(['ping', cmd])
-            yaml.load(request.body, yaml.SafeLoader)
-            tmpl = "SELECT * FROM t WHERE id = %s"
-            self.cur.execute(tmpl % request.GET['id'])
-            safe_q = 'SELECT * FROM t' % ()
-            self.cur.execute(safe_q)
-  `;
-  const pyHits = await plugins.injection.run('view.py', pyInj);
-  assert.deepEqual(pyHits.map(f => f[0]).sort((a, b) => a - b), [7, 8, 12]);
-
-  const goInj = `
-    package main
-    import (
-      "net/http"
-      osexec "os/exec"
-      "os/exec"
-    )
-    func h(r *http.Request) {
-      u := r.URL.Query().Get("u")
-      osexec.Command("sh", "-c", u)
-      c := &exec.Cmd{}
-      c.Args = []string{"sh", "-c", u}
-    }
-  `;
-  const goHits = await plugins.injection.run('cmd.go', goInj);
-  assert.deepEqual(goHits.map(f => f[0]).sort((a, b) => a - b), [10, 12]);
 
   const jsXss = `
     import DOMPurify from 'dompurify';
@@ -897,11 +807,8 @@ test('Phase 1 handles TS type assertions, aliased/destructured imports, DDL/temp
     type SafeType = { secret: 'doc' };
   `;
   assert.deepEqual((await plugins.secrets.run('auth.ts', secJs)).map(f => f[0]), [2, 3]);
-  assert.deepEqual((await plugins.secrets.run('auth.py', 'def login(password="hardcoded"):\n    return password')).map(f => f[0]), [1]);
   assert.deepEqual((await plugins.secrets.run('.env', 'API_KEY="synthetic-private-value"')).map(f => f[0]), [1]);
 
-  assert.deepEqual((await plugins.network.run('srv.go', 'package main\nimport "net/http"\nfunc m() { http.ListenAndServe(":80", nil) }')).map(f => f[0]), [3]);
-  assert.deepEqual((await plugins.network.run('cli.py', 'from urllib.request import urlopen\nu = "http://example.com/a"\nurlopen(u)')).map(f => f[0]), [2, 3]);
   assert.deepEqual((await plugins.paths.run('reader.ts', 'function readUser(file: string) { return fs.readFileSync(file); }\nfunction safeRead(cfg: any) { const s = clean(cfg); return fs.readFileSync(s); }')).map(f => f[0]), [1]);
 });
 
@@ -1047,12 +954,13 @@ test('VS Code extension diagnostic mapping and safe non-shell CLI argument build
   // Editor diagnostics stay on security checks and skip fixture paths on workspace scans.
   const filtered = ext.filterEditorFindings([
     { file: 'src/a.js', check: 'injection', severity: 'high' },
+    { file: 'src/a.js', check: 'xss', severity: 'high' },
     { file: 'src/a.js', check: 'duplication', severity: 'low' },
     { file: 'test/x.test.mjs', check: 'secrets', severity: 'high' },
     { file: 'eval/y.mjs', check: 'secrets', severity: 'high' },
     { file: 'src/b.test.mjs', check: 'secrets', severity: 'high' }
   ]);
-  assert.deepEqual(filtered.map((f) => `${f.file}:${f.check}`), ['src/a.js:injection']);
+  assert.deepEqual(filtered.map((f) => `${f.file}:${f.check}`), ['src/a.js:injection', 'src/a.js:xss']);
   assert.equal(
     ext.filterEditorFindings([{ file: 'test/x.test.mjs', check: 'secrets' }], { ignorePaths: false }).length,
     1
@@ -1077,17 +985,17 @@ test('independent self-security audit of Code Guardian codebase passes cleanly',
 test('evaluation separates language and rule metrics and detects newly failing IDs', async () => {
   const { summarize, regressions } = await import('../eval/evaluation.mjs');
   const rows = [
-    ['a','Go','network',false,true], ['b','Python','network',false,false],
-    ['c','Python','paths',true,true], ['d','Python','paths',true,false],
-    ['e','Python','network',false,false]
+    ['a','JavaScript','network',false,true], ['b','TypeScript','network',false,false],
+    ['c','TypeScript','paths',true,true], ['d','TypeScript','paths',true,false],
+    ['e','TypeScript','network',false,false]
   ].map(([id,language,check,expected,warning])=>({id,language,check,expected,warning}));
   const report = { digest:'fixed', ...summarize(rows) };
   assert.equal(report.overall.precision, 1/2);
   assert.equal(report.overall.recall, 1/2);
   assert.equal(report.overall.falsePositiveRate, 1/3);
-  assert.equal(report.byLanguage.Go.recall, null);
+  assert.equal(report.byLanguage.JavaScript.recall, null);
   assert.equal(report.byRule.network.fp, 1);
-  assert.equal(report.byLanguageAndRule['Python/paths'].fn, 1);
+  assert.equal(report.byLanguageAndRule['TypeScript/paths'].fn, 1);
   assert.deepEqual(regressions(report, { digest:'fixed', failures:['a','b'] }), ['d']);
   assert.throws(() => regressions(report, { digest:'changed', failures:[] }), /Corpus or policy changed/);
 });
@@ -1127,21 +1035,28 @@ test('automatic OpenRouter review runs on changed local files and skips the init
   fs.writeFileSync(path.join(repo,'other.js'),'const y = 2;');
   const mock=path.join(dir,'mock.mjs');
   fs.writeFileSync(mock,`
+    import fs from 'node:fs';
+    let calls=0;
     global.fetch=async (url,opts)=>{
       if(url!=='https://openrouter.ai/api/v1/chat/completions'||opts.headers.Authorization!=='Bearer fixture')throw Error('Incorrect route');
       const body=JSON.parse(opts.body);
+      if (++calls===1) {
+        fs.writeFileSync(process.env.STARTED,'yes');
+        await new Promise(resolve=>opts.signal.addEventListener('abort',resolve,{once:true}));
+        return Response.json({choices:[{message:{content:JSON.stringify([{line:1,severity:'high',message:'Stale finding',suggestion:'Stale'}])}}]});
+      }
       if(body.model!=='openrouter/free')throw Error('Incorrect model');
       return Response.json({choices:[{message:{content:JSON.stringify([{line:1,severity:'low',message:'Fixture review',suggestion:'Check the example'}])}}]});
     };`);
   const child=spawn(process.execPath,['--import',mock,fromRoot('src/entry/app.mjs'),repo],{
-    env:{...process.env,PORT:'19458',GUARDIAN_NO_DOTENV:'1',GUARDIAN_STATE:path.join(dir,'state'),
+    env:{...process.env,STARTED:path.join(dir,'started'),PORT:'19458',GUARDIAN_NO_DOTENV:'1',GUARDIAN_STATE:path.join(dir,'state'),
       GUARDIAN_SHARE_CODE:'1',GUARDIAN_AUTO_AI_SCAN:'saves',OPENROUTER_API_KEY:'fixture'},stdio:'ignore'
   });
   t.after(async()=>{if(child.exitCode===null){child.kill();await once(child,'exit');}fs.rmSync(dir,{recursive:true,force:true})});
-  const waitRun=async reason=>{
+  const waitRun=async (reason,ready=()=>true)=>{
     for(let i=0;i<75;i++){
       const data=await fetch('http://127.0.0.1:19458/api').then(r=>r.json()).catch(()=>null);
-      const run=data?.runs?.find(r=>r.reason===reason && r.verdict);
+      const run=data?.runs?.find(r=>r.reason===reason && r.verdict && ready(r));
       if(run){assert.equal(data.autoReview,true);return run}
       await delay(100);
     }
@@ -1151,7 +1066,147 @@ test('automatic OpenRouter review runs on changed local files and skips the init
   assert.equal(initial.aiReviewed,undefined);
   assert.deepEqual(initial.notes,[]);
   fs.writeFileSync(file,'const x = 3;');
-  const save=await waitRun('save');
+  const first=await waitRun('save');
+  assert.equal(first.aiPending,1);
+  for(let i=0;i<30 && !fs.existsSync(path.join(dir,'started'));i++)await delay(50);
+  assert.ok(fs.existsSync(path.join(dir,'started')));
+  fs.writeFileSync(file,'const x = 4;');
+  const save=await waitRun('save',r=>r.id>first.id && !r.aiPending);
+  const old=await waitRun('save',r=>r.id===first.id && !r.aiPending);
+  assert.match(old.notes.join(' '),/superseded/);
+  assert.equal(old.findings.length,0);
+  assert.equal((await (await fetch('http://127.0.0.1:19458/api')).json()).health.high,0);
   assert.equal(save.aiReviewed,1);
   assert.deepEqual(save.findings.filter(f=>f.check==='model').map(f=>f.file),['example.js']);
+});
+
+test('staged review uses index bytes for additions, partial staging, imports and missing working files',async t=>{
+  const {runCiGate}=await import('../src/entry/ci.mjs');
+  const repo=fs.mkdtempSync(path.join(os.tmpdir(),'guardian-index-'));
+  const previous=process.env.GUARDIAN_REPO;
+  t.after(()=>{
+    if(previous===undefined) delete process.env.GUARDIAN_REPO;
+    else process.env.GUARDIAN_REPO=previous;
+    fs.rmSync(repo,{recursive:true,force:true});
+  });
+  const git=(...args)=>execFileSync('git',args,{cwd:repo});
+  const write=(file,content)=>fs.writeFileSync(path.join(repo,file),content);
+  const scan=()=>runCiGate([repo,'--staged','--max-high','0','--quiet']);
+  git('init','-q');
+  write('a b.js','const value = "safe";');
+  git('add','.');
+  write('a b.js','const password = "synthetic-value";');
+  assert.equal((await scan()).passed,true);
+  git('add','.');
+  write('a b.js','const value = "safe";');
+  assert.equal((await scan()).passed,false);
+  fs.unlinkSync(path.join(repo,'a b.js'));
+  assert.equal((await scan()).passed,false);
+  write('title.ts',"export const title = 'Hello';");
+  write('view.js',"import {title} from './title'; el.innerHTML = title;");
+  git('add','-A');
+  git('-c','user.email=test@example.invalid','-c','user.name=Demo','commit','-qm','initial');
+  write('title.ts','export const title = location.search;');
+  git('add','title.ts');
+  write('title.ts',"export const title = 'Hello';");
+  write('view.js','el.textContent = title;');
+  assert.ok((await scan()).findings.some(f=>f.file==='view.js' && f.check==='xss'));
+});
+
+test('health score distinguishes large backlogs while baseline policy gates new issues', async()=>{
+  const {healthScore}=await import('../src/analysis/insights.mjs');
+  const {evaluateGate}=await import('../src/analysis/gate.mjs');
+  const rows=Array.from({length:18},(_,i)=>({uid:String(i),file:'a.js',severity:'high',check:'xss'}));
+  const options={hasBaseline:true,baselineUids:new Set(rows.map(f=>f.uid))};
+  const policy={failOn:'none',blockNewHigh:true};
+  const known=evaluateGate(rows,policy,options);
+  assert.equal(known.passed,true);
+  assert.equal(known.counts.newTotal,0);
+  assert.equal(known.score,healthScore(known.counts));
+  assert.ok(known.score>0 && known.score<healthScore({high:9,medium:0,low:0}));
+  const added=evaluateGate([...rows,{...rows[0],uid:'additional'}],policy,options);
+  assert.equal(added.passed,false);
+  assert.equal(added.counts.newHigh,1);
+});
+
+test('trace identity follows the origin file across line moves', async () => {
+  const { identify } = await import('../src/analysis/insights.mjs');
+  for (const check of ['paths', 'xss']) {
+    const uid = origin => {
+      const row = {file: 'ui.js', line: 1, check, message: 'Value from ' + origin};
+      identify([row], 'same line');
+      return row.uid;
+    };
+    assert.equal(uid('view.ts:5'), uid('view.ts:32'));
+    assert.notEqual(uid('view.ts:5'), uid('other.ts:5'));
+  }
+});
+
+test('agent review delegates, revises once and previews only accepted lines', async t => {
+  const { draftPlan } = await import('../src/ai/remediation.mjs');
+  const payloads = [];
+  const rounds = [
+    [{index:0,why:'Normalize',replacement:'bypass'}, {index:1,replacement:'bypass'}],
+    [{index:0,decision:'delegate',reason:'Trim spaces'}, {index:1,decision:'manual',reason:'Needs context'}],
+    [{index:0,replacement:'return a',reason:'Trimmed'}],
+    [{index:0,decision:'revise',reason:'Keep semicolon'}],
+    [{index:0,replacement:'return a;',reason:'Kept semicolon'}],
+    [{index:0,decision:'accept',reason:'Matches input'}]
+  ];
+  t.mock.method(global,'fetch',async (_,opts)=>{
+    payloads.push(JSON.parse(JSON.parse(opts.body).messages[1].content));
+    return Response.json({choices:[{message:{content:JSON.stringify({steps:rounds.shift()})}}]});
+  });
+  const previews=[];
+  const plan=await draftPlan({team:true,key:'mock',targets:['a.js','b.js'].map(file=>({
+    file,line:1,hash:'original',message:'Whitespace',suggestion:'Trim'
+  })),call:async(name,args)=>{
+    if(name==='read_excerpt')return {lines:[[1,'return a;  ']]};
+    previews.push([name,args]);
+    return {before:'original'};
+  }});
+  assert.equal(payloads.length,6);
+  assert.equal(payloads[2].length,1);
+  assert.equal(payloads[4][0].feedback,'Keep semicolon');
+  assert.equal(payloads[5][0].proposal,'return a;');
+  assert.deepEqual(previews,[['propose_replacement',{file:'a.js',line:1,replacement:'return a;'}]]);
+  assert.equal(plan.steps[1].patch,undefined);
+  assert.equal(plan.trace.at(-1).decision,'accepted');
+});
+
+test('agent review cannot exceed revision budget or accept ambiguous decisions', async t=>{
+  const { collaborate }=await import('../src/ai/collaboration.mjs');
+  let n=0;
+  t.mock.method(global,'fetch',async()=>{
+    const decision=['delegate','propose','revise','propose','revise'][n++];
+    const row={index:0,decision,reason:'Review',replacement:'line'};
+    const steps=[row];
+    if(n===1)steps.push({...row,index:1},{...row,index:1});
+    return Response.json({choices:[{message:{content:JSON.stringify({steps})}}]});
+  });
+  const result=await collaborate([{index:0},{index:1}],{steps:[]},'mock','advanced',()=>{});
+  assert.equal(n,5);
+  assert.equal(result.accepted.size,0);
+  assert.equal(result.trace.at(-1).decision,'manual');
+  assert.equal(result.trace[1].decision,'manual');
+});
+
+test('web scope skips unsupported repositories and isolates web files in mixed projects', async t => {
+  const { webFile } = await import('../src/analysis/web-scope.mjs');
+  const { runCiGate } = await import('../src/entry/ci.mjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'guardian-web-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  for (const name of ['ui.jsx','app.tsx','api.mts','index.cjs','page.html','styles.css','package.json','.env.local','pnpm-lock.yaml','yarn.lock']) {
+    assert.ok(webFile(name),name);
+  }
+  for (const name of ['server.py','main.go','app.java','go.sum','README.md','deploy.sh','notes.txt']) {
+    assert.equal(webFile(name),false);
+    fs.writeFileSync(path.join(dir,name),'ignored   ');
+  }
+  const scan = () => runCiGate([dir,'--quiet']);
+  const empty = await scan();
+  assert.equal(empty.verdict,'skipped');
+  assert.equal(empty.score,null);
+  fs.writeFileSync(path.join(dir,'app.ts'),'const n = 1;   ');
+  assert.deepEqual((await scan()).findings.map(f=>f.file),['app.ts']);
 });

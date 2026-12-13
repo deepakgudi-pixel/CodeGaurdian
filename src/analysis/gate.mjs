@@ -1,3 +1,4 @@
+import { healthScore } from './insights.mjs';
 import path from 'node:path';
 
 export const SUPPRESSED_STATUSES = new Set([
@@ -23,10 +24,6 @@ function matchesPattern(file, pattern) {
   return normFile === normPat || normFile.startsWith(normPat.endsWith('/') ? normPat : `${normPat}/`);
 }
 
-function computeScore(counts) {
-  return Math.max(0, 100 - counts.high * 12 - counts.medium * 4 - counts.low * 1);
-}
-
 /**
  * Evaluate findings or a measured health summary against configurable CI merge-gate thresholds.
  */
@@ -48,11 +45,11 @@ export function evaluateGate(input, gatePolicy = {}, options = {}) {
       suppressed++;
       continue;
     }
-    const isNew = baselineUids
+    const isNew = !hasBaseline || (baselineUids
       ? !baselineUids.has(item.uid)
       : (typeof item.fresh === 'boolean'
         ? item.fresh
-        : (typeof item.baseline === 'boolean' ? !item.baseline : !hasBaseline));
+        : (typeof item.baseline === 'boolean' ? !item.baseline : false)));
     active.push({ ...item, file, isNew });
   }
 
@@ -67,9 +64,7 @@ export function evaluateGate(input, gatePolicy = {}, options = {}) {
     suppressed
   };
 
-  // Recompute score from active gated findings when exclusions filtered any findings, otherwise reuse measured score.
-  const canReuseScore = typeof input?.score === 'number' && !excluded.size && !excludePaths.length && active.length === rawFindings.filter((f) => !SUPPRESSED_STATUSES.has(f.status || 'open')).length;
-  const score = canReuseScore ? input.score : computeScore(counts);
+  const score = healthScore(counts);
 
   const hasExplicitCaps =
     policy.maxHigh !== undefined ||
@@ -203,6 +198,7 @@ function escapeCell(text) {
  */
 export function toMarkdownSummary(gateResult, meta = {}) {
   const { verdict, score, counts, reasons, findings } = gateResult;
+  if (verdict === 'skipped') return '## Code Guardian · Skipped\n\nNo supported web files in scope.\n';
   const icon = verdict === 'passed' ? 'PASS' : 'BLOCKED';
   const lines = [
     `## Code Guardian CI Gate: **${icon}** (${score}/100)`,
@@ -210,7 +206,9 @@ export function toMarkdownSummary(gateResult, meta = {}) {
     ...(meta.repo ? [`Repository: \`${escapeCell(meta.repo)}\``, ''] : []),
     `| Metric | Value |`,
     `| --- | ---: |`,
-    `| Security Score | **${score}/100** |`,
+    `| Scan health | **${score}/100** |`,
+    `| New findings | ${counts.newTotal} |`,
+    `| Existing findings | ${counts.total - counts.newTotal} |`,
     `| High Severity | ${counts.high} (new: ${counts.newHigh}) |`,
     `| Medium Severity | ${counts.medium} (new: ${counts.newMedium}) |`,
     `| Low Severity | ${counts.low} |`,
@@ -221,7 +219,7 @@ export function toMarkdownSummary(gateResult, meta = {}) {
   if (reasons.length) {
     lines.push('### Merge Gate Violations', ...reasons.map((r) => `- ${escapeCell(r)}`), '');
   } else {
-    lines.push('All configured merge gate policy checks passed.', '');
+    lines.push('The change meets the configured policy. The score includes all active findings in scope, including existing ones.', '');
   }
 
   if (findings.length) {

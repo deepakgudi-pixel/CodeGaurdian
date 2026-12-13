@@ -8,7 +8,7 @@ const { execFile } = require('node:child_process');
  * Checks that are actionable while editing. Code-quality metrics (duplication, complexity,
  * dead code, hygiene) stay in the Review Console and the CI summary, where they belong.
  */
-const DEFAULT_EDITOR_CHECKS = ['secrets', 'injection', 'paths', 'dom', 'network', 'error_handling'];
+const DEFAULT_EDITOR_CHECKS = ['secrets', 'injection', 'paths', 'xss', 'network', 'error_handling'];
 
 /** Fixtures and test corpora intentionally contain dangerous-looking code. */
 const DEFAULT_IGNORED_PATHS = /(^|\/)(?:test|tests|__tests__|__mocks__|eval|fixtures|spec)(?:\/|$)|\.(?:test|spec)\.[cm]?[jt]sx?$/i;
@@ -19,6 +19,7 @@ const DEFAULT_IGNORED_PATHS = /(^|\/)(?:test|tests|__tests__|__mocks__|eval|fixt
  */
 function filterEditorFindings(findings = [], options = {}) {
   const checks = new Set(options.checks && options.checks.length ? options.checks : DEFAULT_EDITOR_CHECKS);
+  if (checks.has('dom')) checks.add('xss');
   const ignore = options.ignorePaths === false ? null : DEFAULT_IGNORED_PATHS;
   return findings.filter((item) => {
     if (!item || !checks.has(item.check)) return false;
@@ -199,7 +200,15 @@ function activate(context) {
         file: relFile,
         policyPath: cfg.get('policyPath') || ''
       });
-      const gate = result.gate || { verdict: 'passed', score: 100, counts: { high: 0, medium: 0, low: 0 }, reasons: [], findings: [] };
+      const gate = result.gate;
+      if (!gate || !Array.isArray(gate.findings)) throw new Error('Missing Guardian scan results');
+      if (gate.verdict === 'skipped') {
+        if (targetDoc) diagnostics.delete(targetDoc.uri);
+        else diagnostics.clear();
+        statusBar.text = '$(shield) Guardian · skipped';
+        statusBar.tooltip = 'No supported web files in scope';
+        return;
+      }
       const counts = gate.counts || { high: 0, medium: 0, low: 0, total: 0 };
       const shown = applyDiagnostics(repoRoot, gate.findings, relFile, {
         checks: cfg.get('editorChecks'),

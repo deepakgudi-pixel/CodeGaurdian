@@ -66,7 +66,7 @@ body {
   border-bottom: 1px solid var(--border);
 }
 .topbar-inner, main {
-  max-width: 1120px;
+  max-width: 1240px;
   margin: 0 auto;
   padding-inline: clamp(16px, 4vw, 48px);
 }
@@ -81,17 +81,6 @@ body {
   display: inline-flex;
   align-items: center;
   gap: 11px;
-}
-.logo {
-  display: grid;
-  place-items: center;
-  width: 32px;
-  height: 32px;
-  border-radius: 9px;
-  background: linear-gradient(145deg, #c7fca9, #96e97a);
-  color: #0d1a11;
-  font: 700 20px/1 var(--font-mono);
-  box-shadow: 0 2px 12px rgba(184, 249, 153, 0.22);
 }
 .brand-name { font-size: 18px; font-weight: 700; letter-spacing: -0.03em; }
 .workspace-pill {
@@ -159,7 +148,7 @@ main { padding-top: 28px; padding-bottom: 56px; }
 
 .grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: minmax(0,1fr) minmax(315px,32%);
   gap: 16px;
 }
 
@@ -310,100 +299,6 @@ details .btn-row { margin-top: 10px; }
   color: var(--text-soft);
 }
 
-#repos {
-  margin-top: 18px;
-}
-
-.repos-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-.repo-count {
-  color: var(--text-muted);
-  font: 12px/1.2 var(--font-mono);
-}
-.repo-list {
-  display: grid;
-  gap: 8px;
-  max-height: 420px;
-  overflow-y: auto;
-  padding-right: 2px;
-}
-.repo-item {
-  display: block;
-  width: 100%;
-  text-align: left;
-  background: var(--surface-3);
-  border: 1px solid var(--border);
-  color: var(--text);
-  padding: 10px 12px;
-  border-radius: 10px;
-  min-height: 0;
-  font-weight: 500;
-}
-.repo-item:hover:not(:disabled) {
-  border-color: var(--accent-border);
-  background: #16201f;
-  filter: none;
-}
-.repo-name {
-  display: block;
-  font-weight: 650;
-  letter-spacing: -0.01em;
-}
-.repo-meta {
-  display: block;
-  color: var(--text-muted);
-  font-size: 12.5px;
-  margin-top: 2px;
-  font-family: var(--font-mono);
-  word-break: break-all;
-}
-.repo-desc {
-  display: block;
-  color: var(--text-soft);
-  font-size: 13px;
-  margin-top: 4px;
-}
-.badges {
-  display: inline-flex;
-  gap: 6px;
-  margin-left: 8px;
-  vertical-align: middle;
-}
-.badge {
-  font: 600 10.5px/1 var(--font-mono);
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  padding: 3px 6px;
-  border-radius: 999px;
-  border: 1px solid var(--border-strong);
-  color: var(--text-soft);
-}
-.badge.private { border-color: #6b5a2a; color: var(--warn); }
-.chip-row { display: flex; flex-wrap: wrap; gap: 6px; }
-.recent-chip {
-  display: inline-flex;
-  align-items: stretch;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  overflow: hidden;
-  background: var(--surface-3);
-}
-.recent-chip button {
-  min-height: 0;
-  padding: 6px 10px;
-  font-size: 12.5px;
-  border-radius: 0;
-}
-.recent-open { background: transparent; color: var(--text); border: 0; }
-.recent-x { background: transparent; color: var(--text-muted); border: 0; border-left: 1px solid var(--border); }
-.recent-x:hover:not(:disabled) { color: #fca5a5; }
-.empty { color: var(--text-muted); font-size: 13px; }
-
 .footer-bar {
   display: flex;
   align-items: center;
@@ -428,6 +323,20 @@ details .btn-row { margin-top: 10px; }
 @media (forced-colors: active) {
   .card, .hero, .active-banner, .device-box, button, input, select { border: 1px solid CanvasText; }
 }
+/*THEME*/
+.connections {display:grid;align-content:start;gap:16px;min-width:0}
+.connections .card {min-width:0;padding:21px;gap:11px}
+.connections h2 {font-size:18px}
+.connections .btn-row button {flex:1;white-space:nowrap;font-size:13px}
+.connections .btn-row .alt {background:var(--surface-2);color:var(--text-soft);border-color:var(--border-strong)}
+.connections button:not(.alt) {border-color:var(--accent)}
+#connect {background:#e9eff6;color:#102131;border-color:#e9eff6}
+#cliBox hr {display:none}
+#msg:not(:empty) {position:fixed;bottom:18px;left:50%;transform:translateX(-50%);width:max-content;max-width:92vw;overflow-wrap:anywhere;padding:12px 18px;background:var(--surface-2);border:1px solid var(--border-strong);border-radius:12px;box-shadow:0 6px 20px #0007}
+.active-banner {overflow-wrap:anywhere}
+.hero p {max-width:55%;line-height:1.5}
+@media(max-width:760px){.hero p {max-width:85%}.workspace-pill {font-size:11px}}
+@media(max-width:430px){.workspace-pill {display:none}.hero p {max-width:100%;font-size:14px}}
 </style>
 </head>
 <body>
@@ -435,25 +344,45 @@ details .btn-row { margin-top: 10px; }
 <header class="topbar">
   <div class="topbar-inner">
     <div class="brand">
-      <span class="logo" aria-hidden="true">◈</span>
       <b class="brand-name">Code Guardian</b>
     </div>
-    <span class="workspace-pill">Workspace</span>
+    <span class="workspace-pill">Repository browser</span>
   </div>
 </header>
 
 <main id="main-content" tabindex="-1">
   <section class="hero" aria-label="Workspace introduction">
-    <h1>Open a repository<span>.</span></h1>
-    <p>Review source, trace findings to Git history, and ask source-backed questions about the code.</p>
+    <!--ART-->
+    <h1>Web review workspace</h1>
+    <p>Review JavaScript, TypeScript, HTML and CSS changes across your web project.</p>
   </section>
 
   <div id="active" class="active-banner" hidden></div>
 
   <div class="grid">
+    <!--REPOSITORIES-->
+    <div class="connections">
+    <section class="card" id="localBox" aria-labelledby="local-heading">
+      <h2 id="local-heading">Local folder</h2>
+      <p id="localText">Review changes automatically each time you save a file.</p>
+
+      <div class="btn-row">
+        <button id="browse" type="button">Choose folder</button>
+      </div>
+      <details id="manual">
+        <summary>Enter folder path</summary>
+        <div class="field">
+          <label for="path">Git repository path</label>
+          <input id="path" placeholder="/absolute/path/to/repository" autocomplete="off" spellcheck="false" autocapitalize="none">
+        </div>
+        <div class="btn-row">
+          <button id="open" type="button" class="alt">Open folder</button>
+        </div>
+      </details>
+    </section>
     <section class="card" aria-labelledby="gh-heading">
-      <h2 id="gh-heading">GitHub browser login</h2>
-      <p>Sign in with GitHub, grant access to selected repositories, then choose one to review.</p>
+      <h2 id="gh-heading">GitHub</h2>
+      <p>Review a read-only snapshot of a connected repository.</p>
       <div class="btn-row">
         <button id="connect" type="button">Sign in with GitHub</button>
         <button hidden class="alt" id="useDevice" type="button">Device code login</button>
@@ -498,61 +427,14 @@ details .btn-row { margin-top: 10px; }
 
       <div id="cliBox" hidden>
         <hr class="divider">
-        <h3>GitHub CLI login</h3>
-        <p style="margin:6px 0 10px">Use the signed-in GitHub CLI account for a read-only repository snapshot.</p>
         <div class="btn-row">
           <button class="alt" id="cli" type="button">Use GitHub CLI account</button>
         </div>
       </div>
     </section>
 
-    <section class="card" id="localBox" aria-labelledby="local-heading">
-      <h2 id="local-heading">Local folder</h2>
-      <p id="localText">Open a Git working tree through the companion on this computer. Saves and commits trigger a review.</p>
-
-      <div id="recentLocalWrap" hidden>
-        <h3>Recent folders</h3>
-        <div id="recentLocal" class="chip-row"></div>
-      </div>
-
-      <div id="localCandidatesWrap" hidden>
-        <h3>Repositories on this computer</h3>
-        <div id="localCandidates" class="repo-list" role="group" aria-label="Local Git repositories"></div>
-      </div>
-
-      <div class="btn-row">
-        <button id="browse" type="button">Choose folder…</button>
-      </div>
-      <details id="manual">
-        <summary>Enter folder path</summary>
-        <div class="field">
-          <label for="path">Git repository path</label>
-          <input id="path" placeholder="/absolute/path/to/repository" autocomplete="off" spellcheck="false" autocapitalize="none">
-        </div>
-        <div class="btn-row">
-          <button id="open" type="button" class="alt">Open folder</button>
-        </div>
-      </details>
-    </section>
+    </div>
   </div>
-
-  <section class="card" id="repos" hidden aria-labelledby="repos-heading">
-    <div class="repos-head">
-      <h2 id="repos-heading">Select a repository</h2>
-      <span id="repoCount" class="repo-count"></span>
-    </div>
-    <div id="recentReposWrap" hidden>
-      <h3>Recent</h3>
-      <div id="recentRepos" class="chip-row"></div>
-    </div>
-    <div class="field" style="margin-top:0">
-      <label for="repoFilter" class="visually-hidden">Filter repositories</label>
-      <input id="repoFilter" placeholder="Filter by name, owner or language…" autocomplete="off" spellcheck="false">
-    </div>
-    <div id="repoList" class="repo-list" role="group" aria-label="Accessible repositories"></div>
-    <p id="repoEmpty" class="empty" hidden>No repositories match that filter.</p>
-  </section>
-
   <div class="footer-bar">
     <p id="msg" role="status" aria-live="polite"></p>
     <button class="alt" id="logout" type="button" hidden>Sign out</button>
@@ -561,7 +443,7 @@ details .btn-row { margin-top: 10px; }
 
 <script>
 const $=id=>document.getElementById(id);
-let state,csrfToken='__CSRF__',pollTimer=null,repoQuery='',manualInit=false;
+let state,csrfToken='__CSRF__',pollTimer=null,manualInit=false;
 
 async function post(url,body={}){
   const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json','x-guardian-csrf':csrfToken},body:JSON.stringify(body)});
@@ -576,18 +458,6 @@ function el(tag,className,text){
   if(className)node.className=className;
   if(text!==undefined&&text!==null)node.textContent=String(text);
   return node;
-}
-
-function formatDate(iso){
-  if(!iso)return '';
-  const time=Date.parse(iso);
-  if(Number.isNaN(time))return '';
-  const days=Math.floor((Date.now()-time)/86400000);
-  if(days<=0)return 'updated today';
-  if(days===1)return 'updated yesterday';
-  if(days<30)return `updated ${days}d ago`;
-  if(days<365)return `updated ${Math.floor(days/30)}mo ago`;
-  return `updated ${Math.floor(days/365)}y ago`;
 }
 
 function stopDevicePolling(){
@@ -623,133 +493,6 @@ async function beginDeviceFlow(opts={}){
   schedule(d.interval||5);
 }
 
-async function openRepo(repo){
-  $('msg').textContent=`Opening ${repo.name}…`;
-  try{
-    await post('/select',{id:repo.id});
-    location.href='/review';
-  }catch(e){
-    $('msg').textContent=e.message;
-    await refresh();
-  }
-}
-
-async function openLocal(folder){
-  $('msg').textContent=`Opening ${folder}…`;
-  try{
-    await post('/local',{path:folder});
-    location.href='/review';
-  }catch(e){
-    $('msg').textContent=e.message;
-    await refresh();
-  }
-}
-
-function recentChip(label,kind,value,onOpen){
-  const wrap=el('span','recent-chip');
-  const open=el('button','recent-open',label);
-  open.type='button';
-  open.title=value;
-  open.addEventListener('click',onOpen);
-  const remove=el('button','recent-x','×');
-  remove.type='button';
-  remove.setAttribute('aria-label',`Remove ${label} from recent`);
-  remove.addEventListener('click',async()=>{
-    remove.disabled=true;
-    try{
-      await post('/recent/forget',{kind,value});
-      await refresh();
-    }catch(e){
-      $('msg').textContent=e.message;
-      remove.disabled=false;
-    }
-  });
-  wrap.append(open,remove);
-  return wrap;
-}
-
-function repoButton(repo){
-  const item=el('button','repo-item');
-  item.type='button';
-  item.title=`Open ${repo.name}`;
-
-  const name=el('span','repo-name',repo.name);
-  if(repo.private||repo.archived){
-    const badges=el('span','badges');
-    if(repo.private)badges.append(el('span','badge private','private'));
-    if(repo.archived)badges.append(el('span','badge','archived'));
-    name.append(badges);
-  }
-  item.append(name);
-
-  const meta=[repo.language,formatDate(repo.updatedAt)].filter(Boolean).join(' · ');
-  if(meta)item.append(el('span','repo-meta',meta));
-  if(repo.description)item.append(el('span','repo-desc',repo.description));
-
-  item.addEventListener('click',()=>openRepo(repo));
-  return item;
-}
-
-function renderRepos(){
-  const options=Array.isArray(state.options)?state.options:[];
-  const recentNames=Array.isArray(state.recentRepos)?state.recentRepos:[];
-  const recent=recentNames.map(name=>options.find(repo=>repo.name===name)).filter(Boolean);
-
-  const recentWrap=$('recentReposWrap');
-  if(recent.length&&!repoQuery.trim()){
-    recentWrap.hidden=false;
-    $('recentRepos').replaceChildren(...recent.map(repo=>
-      recentChip(repo.name,'repos',repo.name,()=>openRepo(repo))
-    ));
-  }else{
-    recentWrap.hidden=true;
-    $('recentRepos').replaceChildren();
-  }
-
-  const query=repoQuery.trim().toLowerCase();
-  const matches=query
-    ? options.filter(repo=>`${repo.name} ${repo.language||''} ${repo.description||''}`.toLowerCase().includes(query))
-    : options.slice();
-
-  const recentSet=new Set(recentNames);
-  matches.sort((a,b)=>
-    (Number(recentSet.has(b.name))-Number(recentSet.has(a.name))) ||
-    ((Date.parse(b.updatedAt)||0)-(Date.parse(a.updatedAt)||0)) ||
-    a.name.localeCompare(b.name)
-  );
-
-  $('repoCount').textContent=options.length
-    ? (query?`${matches.length} of ${options.length}`:`${options.length}`)
-    : '';
-  $('repoList').replaceChildren(...matches.map(repoButton));
-  $('repoEmpty').hidden=Boolean(matches.length)||!query;
-}
-
-function renderLocal(){
-  const local=Boolean(state.local);
-  const recent=Array.isArray(state.recentLocal)?state.recentLocal:[];
-  $('recentLocalWrap').hidden=!local||!recent.length;
-  $('recentLocal').replaceChildren(...recent.map(folder=>
-    recentChip(folder.split(/[\\/]/).pop()||folder,'local',folder,()=>openLocal(folder))
-  ));
-
-  const skip=new Set(recent);
-  if(state.activeLocal)skip.add(state.activeLocal);
-  const candidates=(Array.isArray(state.localCandidates)?state.localCandidates:[])
-    .filter(candidate=>!skip.has(candidate.path));
-
-  $('localCandidatesWrap').hidden=!local||!candidates.length;
-  $('localCandidates').replaceChildren(...candidates.map(candidate=>{
-    const item=el('button','repo-item');
-    item.type='button';
-    item.title=`Open ${candidate.path}`;
-    item.append(el('span','repo-name',candidate.name));
-    item.append(el('span','repo-meta',candidate.path));
-    item.addEventListener('click',()=>openLocal(candidate.path));
-    return item;
-  }));
-}
-
 async function refresh(){
   state=await(await fetch('/state')).json();
   if(state.csrf)csrfToken=state.csrf;
@@ -766,10 +509,7 @@ async function refresh(){
   $('manual').hidden=!state.local;
   if(!manualInit&&state.local&&state.platform!=='darwin'){$('manual').open=true;manualInit=true;}
   if(!state.local)$('localText').textContent='Start the Code Guardian companion on your computer with npm start, then open the loopback address printed in your terminal.';
-  $('repos').hidden=!Array.isArray(state.options)||state.options.length===0;
-
-  renderRepos();
-  renderLocal();
+  window.repositoryBrowser.update(state);
 
   if(state.active||state.activeLocal){
     $('active').hidden=false;
@@ -797,7 +537,7 @@ function action(id,fn){
 action('connect',async()=>{
   if(state.oauthRedirect)location.href='/signin';
   else if(state.deviceFlow)await beginDeviceFlow();
-  else $('setup').open=true;
+  else { $('setup').open=true; $('setup').scrollIntoView({block:'nearest'}) }
 });
 action('useDevice',()=>beginDeviceFlow());
 action('deviceStart',()=>beginDeviceFlow({clientId:$('clientId').value,save:$('saveClient').checked}));
@@ -809,10 +549,7 @@ $('copyCode').onclick=async()=>{
     setTimeout(()=>{$('copyCode').textContent='Copy code'},1400);
   }catch{}
 };
-$('repoFilter').addEventListener('input',(event)=>{
-  repoQuery=event.target.value;
-  renderRepos();
-});
+$('path').onkeydown=e=>{if(e.key==='Enter'&&e.target.value.trim())$('open').click()};
 
 action('register',async()=>{
   const d=await post('/manifest',{owner:$('owner').value});
@@ -841,7 +578,7 @@ action('logout',async()=>{
   location.href='/';
 });
 
-refresh().catch(e=>{$('msg').textContent=e.message});
+refresh().catch(e=>{$('msg').textContent=e.message;window.repositoryBrowser.error(e.message)});
 </script>
 </body>
 </html>

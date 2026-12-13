@@ -51,8 +51,8 @@ async function gatherEvidence({ file, line = 1, allFiles = [], findings = [], ar
     };
   }
 
-  // Repository-wide mode: supply file tree, README / package manifest excerpts, and scan findings.
-  const keyDocs = allFiles.filter((f) => /^(readme\.md|package\.json|go\.mod|pyproject\.toml|cargo\.toml)$/i.test(f)).slice(0, 3);
+  // Repository-wide mode: supply file tree, web configuration excerpts, and scan findings.
+  const keyDocs = allFiles.filter((f) => /^(package\.json|tsconfig\.json|jsconfig\.json)$/i.test(f)).slice(0, 3);
   for (const doc of keyDocs) {
     try {
       const docLines = (await call('review_code', { file: doc })).slice(0, 45).map(([n, text]) => ({

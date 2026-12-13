@@ -25,7 +25,7 @@ const graph = new ModuleGraph();
 const policy = loadPolicy(process.env.GUARDIAN_POLICY, plugins);
 
 // Only static summaries cross file boundaries. The model cannot request this tool.
-registerTool('prepare_review', 'Refresh JavaScript, TypeScript, Python, and Go import summaries', {
+registerTool('prepare_review', 'Refresh JavaScript and TypeScript import summaries', {
   updated: z.array(fileSchema), removed: z.array(fileSchema), seeds: z.array(fileSchema).optional()
 }, async ({ updated, removed, seeds }) => {
   const changes = new Map(removed.map(file => [file, null]));
@@ -33,7 +33,7 @@ registerTool('prepare_review', 'Refresh JavaScript, TypeScript, Python, and Go i
     if (!scriptFile(file)) continue;
     try {
       const source = read(file);
-      changes.set(file, file.endsWith('.py') || file.endsWith('.go') || /\b(?:import|export|require)\b/.test(source)
+      changes.set(file, /\b(?:import|export|require)\b/.test(source)
         ? await moduleInfo(file, source, policy.htmlPolicy) : { bindings: new Map(), exports: new Set() });
     } catch {
       // Never carry a previous safe classification across an unreadable revision.

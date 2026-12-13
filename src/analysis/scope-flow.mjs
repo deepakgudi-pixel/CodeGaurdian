@@ -1,7 +1,6 @@
 import { UNKNOWN, SAFE, SANITIZED, field, joinValues, makeEvaluator } from './flow.mjs';
 
 const SAFE_REGEX_GUARD_RE = /^\/\^(?:\\d\+|\\w\+|\[(?:[a-zA-Z0-9_-]|0-9|a-z|A-Z|\\w)+\][+*])\$\/[iu]?$/;
-const PY_SAFE_REGEX_GUARD_RE = /^r?['"]\^(?:\\d\+|\\w\+|\[(?:[a-zA-Z0-9_-]|0-9|a-z|A-Z|\\w)+\][+*])\$['"]$/;
 
 function intersectGuards(a, b) {
   const out = new Map();
@@ -39,7 +38,7 @@ function isSimplePathSafeBase(node) {
 }
 
 /**
- * Extract abstract value narrowing guards from boolean condition expressions across JS, Python, and Go.
+ * Extract abstract value narrowing guards from boolean condition expressions in JavaScript and TypeScript.
  * Returns { whenTrue: Map<var, val>, whenFalse: Map<var, val> }.
  */
 export function extractGuards(condNode, lang, inert, relativeOf = new Map()) {
@@ -47,13 +46,12 @@ export function extractGuards(condNode, lang, inert, relativeOf = new Map()) {
   const empty = { whenTrue: new Map(), whenFalse: new Map() };
   if (!node) return empty;
 
-  if ((lang !== 'python' && node.type === 'unary_expression' && node.firstChild?.text === '!') ||
-      (lang === 'python' && node.type === 'not_operator')) {
-    const inner = extractGuards(lang === 'python' ? node.namedChild(0) : field(node, 'argument') || node.namedChild(0), lang, inert, relativeOf);
+  if ((node.type === 'unary_expression' && node.firstChild?.text === '!')) {
+    const inner = extractGuards(field(node, 'argument') || node.namedChild(0), lang, inert, relativeOf);
     return { whenTrue: inner.whenFalse, whenFalse: inner.whenTrue };
   }
 
-  if ((lang === 'js' || lang === 'go') && node.type === 'binary_expression') {
+  if ((lang === 'js') && node.type === 'binary_expression') {
     const op = field(node, 'operator')?.text;
     const left = unwrapParens(field(node, 'left'));
     const right = unwrapParens(field(node, 'right'));
@@ -108,29 +106,8 @@ export function extractGuards(condNode, lang, inert, relativeOf = new Map()) {
     }
   }
 
-  if (lang === 'python' && node.type === 'boolean_operator') {
-    const op = node.children.find(c => !c.isNamed())?.text;
-    const a = extractGuards(field(node, 'left'), lang, inert, relativeOf);
-    const b = extractGuards(field(node, 'right'), lang, inert, relativeOf);
-    if (op === 'and') return { whenTrue: unionGuards(a.whenTrue, b.whenTrue), whenFalse: intersectGuards(a.whenFalse, b.whenFalse) };
-    if (op === 'or') return { whenTrue: intersectGuards(a.whenTrue, b.whenTrue), whenFalse: unionGuards(a.whenFalse, b.whenFalse) };
-  }
-
-  if (lang === 'python' && node.type === 'comparison_operator') {
-    const parts = node.namedChildren;
-    const ops = node.children.filter(c => !c.isNamed()).map(c => c.text).join(' ');
-    if (parts.length === 2 && parts[0]?.type === 'identifier') {
-      const target = ['==', 'in', 'is'].includes(ops) ? 'whenTrue' : ['!=', 'not in', 'is not'].includes(ops) ? 'whenFalse' : null;
-      if (target && (parts[1].type === 'string' || parts[1].type === 'integer' || parts[1].type === 'tuple' || parts[1].type === 'list')) {
-        const res = { whenTrue: new Map(), whenFalse: new Map() };
-        res[target].set(parts[0].text, SAFE);
-        return res;
-      }
-    }
-  }
-
   // Call-based validation predicates across languages
-  if ((lang === 'js' || lang === 'go') && node.type === 'call_expression') {
+  if ((lang === 'js') && node.type === 'call_expression') {
     const fn = field(node, 'function');
     const args = field(node, 'arguments')?.namedChildren || [];
     if (lang === 'js' && fn?.type === 'member_expression') {
@@ -159,39 +136,7 @@ export function extractGuards(condNode, lang, inert, relativeOf = new Map()) {
         return { whenTrue: new Map(), whenFalse: new Map([[relativeOf.get(args[0].text), SANITIZED('paths')]]) };
       }
     }
-    if (lang === 'go' && fn?.type === 'selector_expression') {
-      const fnText = fn.text;
-      if (fnText === 'strings.HasPrefix' && args[0]?.type === 'identifier' && isSimplePathSafeBase(args[1])) {
-        return { whenTrue: new Map([[args[0].text, SANITIZED('paths')]]), whenFalse: new Map() };
-      }
-      if (fnText === 'strings.HasPrefix' && args[0]?.type === 'identifier' && /^"\.\./.test(args[1]?.text || '') && relativeOf.has(args[0].text)) {
-        return { whenTrue: new Map(), whenFalse: new Map([[relativeOf.get(args[0].text), SANITIZED('paths')]]) };
-      }
-    }
-  }
 
-  if (lang === 'python' && node.type === 'call') {
-    const fn = field(node, 'function');
-    const args = field(node, 'arguments')?.namedChildren || [];
-    if (fn?.text === 'isinstance' && args[0]?.type === 'identifier' && /^(?:int|float|bool|\((?:\s*(?:int|float|bool)\s*,?)+\))$/.test(args[1]?.text || '')) {
-      return { whenTrue: new Map([[args[0].text, SAFE]]), whenFalse: new Map() };
-    }
-    if (fn?.type === 'attribute') {
-      const obj = field(fn, 'object');
-      const attr = field(fn, 'attribute')?.text;
-      if (attr === 'is_relative_to' && obj?.type === 'identifier') {
-        return { whenTrue: new Map([[obj.text, SANITIZED('paths')]]), whenFalse: new Map() };
-      }
-      if (attr === 'startswith' && obj && isSimplePathSafeBase(args[0])) {
-        const targetVar = obj.type === 'call' && field(obj, 'function')?.text === 'str' ? obj.childForFieldName('arguments')?.namedChild(0) : obj;
-        if (targetVar?.type === 'identifier') {
-          return { whenTrue: new Map([[targetVar.text, SANITIZED('paths')]]), whenFalse: new Map() };
-        }
-      }
-      if (fn.text === 're.fullmatch' && args.length >= 2 && args[1]?.type === 'identifier' && PY_SAFE_REGEX_GUARD_RE.test(args[0]?.text || '')) {
-        return { whenTrue: new Map([[args[1].text, SAFE]]), whenFalse: new Map() };
-      }
-    }
   }
 
   return empty;
@@ -302,10 +247,6 @@ export function runScopedFlow({ lang, root, info, inert, htmlPolicy = {}, onNode
         field(rhsNode, 'function')?.text === 'path.relative') {
       const targetArg = field(rhsNode, 'arguments')?.namedChild(1);
       if (targetArg?.type === 'identifier') relativeOf.set(varName, targetArg.text);
-    } else if (lang === 'go' && rhsNode.type === 'call_expression' &&
-        field(rhsNode, 'function')?.text === 'filepath.Rel') {
-      const targetArg = field(rhsNode, 'arguments')?.namedChild(1);
-      if (targetArg?.type === 'identifier') relativeOf.set(varName, targetArg.text);
     } else {
       relativeOf.delete(varName);
     }
@@ -314,32 +255,23 @@ export function runScopedFlow({ lang, root, info, inert, htmlPolicy = {}, onNode
   function enterCallable(fnNode, outerEnv, visitFn, presetArgs = []) {
     const innerEnv = new Map(outerEnv);
     const localNames = new Set();
-    const pyParams = lang === 'python' ? (field(fnNode, 'parameters')?.namedChildren || []) : [];
-    const pyParamNames = pyParams.map(p => (p.type === 'typed_parameter' || p.type === 'default_parameter' ? p.namedChild(0)?.text : p.text));
-    const isPyRoute = lang === 'python' && (
-      (fnNode.parent?.type === 'decorated_definition' &&
-        /@(?:app|bp|blueprint|router|api)\.(?:route|get|post|put|delete|patch)\b/.test(fnNode.parent.text)) ||
-      pyParamNames[0] === 'request' ||
-      ((pyParamNames[0] === 'self' || pyParamNames[0] === 'cls') && pyParamNames[1] === 'request')
-    );
+
     const params = lang === 'js'
       ? (field(fnNode, 'parameters')?.namedChildren || [field(fnNode, 'parameter')].filter(Boolean))
       : (field(fnNode, 'parameters')?.namedChildren || []);
     const NON_TAINT_PARAM_RE = /^(?:req|res|request|response|next|ctx|context|self|cls|err|error|w|r|c|opts|options|cfg|config|app|db|conn|tx)$/;
     params.forEach((p, idx) => {
       if (!p) return;
-      const pDefault = lang === 'python' && p.type === 'default_parameter' ? field(p, 'value') : null;
+      const pDefault = null;
       const paramDefaultVal = pDefault ? evalExpr(pDefault, outerEnv) : null;
       const defaultForName = name => presetArgs[idx] ||
         (paramDefaultVal && paramDefaultVal.kind === 'literal' ? paramDefaultVal : null) ||
-        (isPyRoute && !/^(?:request|req|self|cls)$/.test(name)
-          ? { kind: 'input', line: p.startPosition.row + 1 }
-          : (NON_TAINT_PARAM_RE.test(name) ? UNKNOWN : { kind: 'unknown', fromParam: true, line: p.startPosition.row + 1 }));
+        ((NON_TAINT_PARAM_RE.test(name) ? UNKNOWN : { kind: 'unknown', fromParam: true, line: p.startPosition.row + 1 }));
       if (p.type === 'identifier') {
         innerEnv.set(p.text, defaultForName(p.text));
         localNames.add(p.text);
       } else {
-        const targetNode = lang === 'python' && p.type === 'default_parameter' ? field(p, 'name') : p;
+        const targetNode = p;
         for (const id of targetNode.descendantsOfType('identifier')) {
           if (id.parent?.type !== 'type_annotation' && id.parent?.type !== 'qualified_type' && id.parent?.type !== 'type_identifier') {
             innerEnv.set(id.text, defaultForName(id.text));
@@ -355,25 +287,12 @@ export function runScopedFlow({ lang, root, info, inert, htmlPolicy = {}, onNode
           const n = field(decl, 'name');
           if (n?.type === 'identifier') localNames.add(n.text);
         }
-      } else if (lang === 'go') {
-        for (const decl of body.descendantsOfType(['short_var_declaration', 'var_spec'])) {
-          const left = decl.type === 'short_var_declaration' ? field(decl, 'left')?.namedChildren || [] : [field(decl, 'name')];
-          for (const n of left) if (n?.type === 'identifier') localNames.add(n.text);
-        }
       }
       walkStmt(body, innerEnv, visitFn);
-      // Propagate mutations to captured outer variables (JS closures, Go package/captured vars, Python global/nonlocal).
-      if (lang === 'python') {
-        const shared = new Set();
-        for (const g of body.descendantsOfType(['global_statement', 'nonlocal_statement'])) {
-          for (const id of g.descendantsOfType('identifier')) shared.add(id.text);
-        }
-        for (const name of shared) {
-          if (outerEnv.has(name)) outerEnv.set(name, UNKNOWN);
-        }
-      } else {
+      // Propagate mutations to captured outer variables.
+      {
         for (const assign of body.descendantsOfType(
-          lang === 'go' ? ['assignment_statement'] : ['assignment_expression', 'augmented_assignment_expression']
+          ['assignment_expression', 'augmented_assignment_expression']
         )) {
           const left = field(assign, 'left')?.type === 'expression_list'
             ? field(assign, 'left').namedChild(0)
@@ -465,19 +384,6 @@ export function runScopedFlow({ lang, root, info, inert, htmlPolicy = {}, onNode
       return decl ? walkStmt(decl, env, visitFn) : env;
     }
 
-    if (lang === 'python' && ['import_statement', 'import_from_statement'].includes(stmt.type)) {
-      const next = new Map(env);
-      const mod = field(stmt, 'module_name');
-      for (const item of stmt.namedChildren) {
-        if (item.id === mod?.id || !['aliased_import', 'dotted_name'].includes(item.type)) continue;
-        const name = field(item, 'name')?.text || item.text;
-        const alias = field(item, 'alias')?.text || name;
-        const from = mod?.text || name;
-        next.set(alias, { kind: mod ? 'import' : 'namespace', name, from });
-      }
-      return next;
-    }
-
     if (['function_declaration', 'function_definition', 'method_definition', 'method_declaration'].includes(stmt.type)) {
       enterCallable(stmt, env, visitFn);
       return env;
@@ -530,53 +436,13 @@ export function runScopedFlow({ lang, root, info, inert, htmlPolicy = {}, onNode
         }
         return env;
       }
-      if (lang === 'python' && ['assignment', 'augmented_assignment'].includes(inner.type)) {
-        const left = field(inner, 'left');
-        const right = field(inner, 'right');
-        scanExprClosuresAndNodes(inner, env, visitFn);
-        if (left?.type === 'identifier') {
-          const next = new Map(env);
-          const rhsVal = evalExpr(right, env);
-          next.set(left.text, inner.type === 'augmented_assignment'
-            ? { kind: 'parts', values: [env.get(left.text) || UNKNOWN, rhsVal] }
-            : rhsVal);
-          return next;
-        }
-        const next = new Map(env);
-        bindDestructure(left, evalExpr(right, env), next);
-        return next;
-      }
+
       scanExprClosuresAndNodes(inner, env, visitFn);
       return env;
     }
 
-    if (lang === 'go' && ['short_var_declaration', 'assignment_statement', 'var_declaration', 'const_declaration'].includes(stmt.type)) {
-      scanExprClosuresAndNodes(stmt, env, visitFn);
-      const next = new Map(env);
-      if (stmt.type === 'short_var_declaration' || stmt.type === 'assignment_statement') {
-        const left = field(stmt, 'left')?.namedChildren || [];
-        const right = field(stmt, 'right')?.namedChildren || [];
-        const isPlusEq = stmt.type === 'assignment_statement' && stmt.children.some(c => !c.isNamed() && c.text === '+=');
-        left.forEach((l, i) => {
-          if (l.type === 'identifier' && l.text !== '_') {
-            const rhs = right[i] || right[0];
-            if (rhs) trackRelativeAlias(l.text, rhs);
-            const rhsVal = rhs ? evalExpr(rhs, env) : UNKNOWN;
-            next.set(l.text, isPlusEq ? { kind: 'parts', values: [env.get(l.text) || UNKNOWN, rhsVal] } : rhsVal);
-          }
-        });
-      } else {
-        for (const spec of stmt.namedChildren) {
-          const name = field(spec, 'name')?.text;
-          const val = field(spec, 'value')?.namedChild(0);
-          if (name && name !== '_') next.set(name, val ? evalExpr(val, env) : SAFE);
-        }
-      }
-      return next;
-    }
-
     if (stmt.type === 'if_statement') {
-      const init = lang === 'go' ? field(stmt, 'initializer') : null;
+      const init = null;
       const baseEnv = init ? walkStmt(init, new Map(env), visitFn) : env;
       const cond = field(stmt, 'condition');
       if (cond) scanExprClosuresAndNodes(cond, baseEnv, visitFn);
@@ -586,10 +452,7 @@ export function runScopedFlow({ lang, root, info, inert, htmlPolicy = {}, onNode
       const thenStart = applyGuardMap(baseEnv, guards.whenTrue);
       const thenEnd = con ? walkStmt(con, thenStart, visitFn) : thenStart;
 
-      // Support Python elif/else chain as well as JS/Go single alternative
-      const alts = lang === 'python'
-        ? stmt.namedChildren.filter(n => ['elif_clause', 'else_clause'].includes(n.type))
-        : (field(stmt, 'alternative') ? [field(stmt, 'alternative')] : []);
+      const alts = (field(stmt, 'alternative') ? [field(stmt, 'alternative')] : []);
       if (!alts.length) {
         const fallthrough = applyGuardMap(baseEnv, guards.whenFalse);
         return conExits ? fallthrough : joinEnvs(thenEnd, fallthrough);
@@ -610,9 +473,7 @@ export function runScopedFlow({ lang, root, info, inert, htmlPolicy = {}, onNode
           if (!alwaysExits(eCon, lang)) branchEnds.push(eEnd);
           remaining = applyGuardMap(remaining, eGuards.whenFalse);
         } else {
-          const body = lang === 'python'
-            ? (field(altNode, 'body') || altNode.namedChild(0))
-            : (altNode.type === 'else_clause' ? altNode.namedChild(0) : altNode);
+          const body = (altNode.type === 'else_clause' ? altNode.namedChild(0) : altNode);
           const altExits = alwaysExits(body, lang);
           const altEnd = body ? walkStmt(body, remaining, visitFn) : remaining;
           if (!altExits) branchEnds.push(altEnd);
@@ -628,7 +489,7 @@ export function runScopedFlow({ lang, root, info, inert, htmlPolicy = {}, onNode
       const body = field(stmt, 'body');
       if (!body) return env;
       let startEnv = new Map(env);
-      if ((lang === 'js' && stmt.type === 'for_in_statement') || (lang === 'python' && stmt.type === 'for_statement')) {
+      if ((lang === 'js' && stmt.type === 'for_in_statement')) {
         const left = field(stmt, 'left');
         const right = field(stmt, 'right');
         if (right) {
@@ -641,13 +502,6 @@ export function runScopedFlow({ lang, root, info, inert, htmlPolicy = {}, onNode
       const pass1 = walkStmt(body, startEnv, () => {});
       const loopEnv = joinEnvs(startEnv, pass1);
       return walkStmt(body, loopEnv, visitFn);
-    }
-
-    if (lang === 'python' && stmt.type === 'with_statement') {
-      const next = new Map(env);
-      for (const item of stmt.descendantsOfType('with_item')) scanExprClosuresAndNodes(item, env, visitFn);
-      const body = field(stmt, 'body');
-      return body ? walkStmt(body, next, visitFn) : next;
     }
 
     if (stmt.type === 'try_statement') {

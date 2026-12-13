@@ -1,6 +1,6 @@
 # Code Guardian for VS Code
 
-Security findings from your own [Code Guardian](../../README.md) installation, drawn inline as you edit.
+Web development findings from your own [Code Guardian](../../README.md) installation, drawn inline as you edit.
 
 ## Install
 

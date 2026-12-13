@@ -80,7 +80,8 @@ export async function modelReview(
   file,
   tools,
   call,
-  key = activeProviderKey()
+  key = activeProviderKey(),
+  signal
 ) {
   const allowed = tools.filter(
     (t) => ['review_code', 'get_diff'].includes(t.name) || t.name.startsWith('check_')
@@ -109,11 +110,11 @@ export async function modelReview(
             parameters: t.inputSchema
           }
         }))
-      }, key, 25000);
+      }, key, 25000, signal);
 
     if (!response.ok) {
       if (turn === 0 && [400, 404, 422].includes(response.status)) {
-        return await singleShotReview(file, call, key);
+        return await singleShotReview(file, call, key, signal);
       }
       throw Error(`${modelLabel()} status ${response.status}${await readErrorDetail(response)}`);
     }
@@ -148,7 +149,7 @@ export async function modelReview(
   throw Error('Model tool budget reached');
 }
 
-async function singleShotReview(file, call, key) {
+async function singleShotReview(file, call, key, signal) {
   const lines = await call('review_code', { file });
   const excerpt = lines.map(([lineNum, text]) => `${lineNum} ${scrub(text)}`).join('\n').slice(0, 16000);
   const response = await completion({
@@ -163,7 +164,7 @@ async function singleShotReview(file, call, key) {
           content: `File: ${file}\n${excerpt}`
         }
       ]
-    }, key, 25000);
+    }, key, 25000, signal);
 
   if (!response.ok) {
     throw Error(`${modelLabel()} status ${response.status}${await readErrorDetail(response)}`);

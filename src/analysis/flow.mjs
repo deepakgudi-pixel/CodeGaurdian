@@ -1,7 +1,8 @@
 import path from 'node:path';
+import { scriptFile } from './web-scope.mjs';
 
-const extensions = ['js', 'mjs', 'jsx', 'ts', 'tsx', 'cjs'];
-export const scriptFile = file => /\.(?:[cm]?js|jsx|tsx?|py|go)$/i.test(file);
+const extensions = ['js', 'mjs', 'jsx', 'ts', 'tsx', 'cjs', 'mts', 'cts'];
+export { scriptFile };
 
 export const UNKNOWN = { kind: 'unknown' };
 export const SAFE = { kind: 'literal' };
@@ -21,9 +22,6 @@ const HTML_LIBS = new Set([
   'lodash-es',
   '@braintree/sanitize-url'
 ]);
-
-const PY_HTML_LIBS = new Set(['html', 'cgi', 'markupsafe', 'bleach', 'django.utils.html']);
-const GO_HTML_LIBS = new Set(['html', 'html/template']);
 
 const JS_PRIMITIVE_CALLS = new Set(['Number', 'parseInt', 'parseFloat', 'Boolean', 'isNaN', 'isFinite']);
 const JS_SAFE_METHODS = new Set([
@@ -128,8 +126,7 @@ function unquote(node) {
 }
 
 const JS_SOURCE_RE = /^(?:(?:globalThis\.|window\.|self\.)?location(?:\.(?:search|hash|href|pathname))?|(?:req|request|ctx\.request)\.(?:query|body|params|headers|cookies|originalUrl|url|path|files?|hostname)\b|ctx\.(?:query|params|headers)\b|[\w$]+\.value$|(?:process\.argv|Deno\.args)\b)/;
-const PY_SOURCE_RE = /^(?:(?:flask\.|cherrypy\.|web\.)?(?:request|req)\.(?:args|form|values|GET|POST|query_params|query|json|data|body|cookies|headers|files|get_json|META|get_full_path)\b|sys\.argv\b)/;
-const GO_SOURCE_RE = /^(?:(?:r|req|request)\.(?:URL\.Query\(\)|FormValue|PostFormValue|Header\.Get|PathValue|Cookie|URL\.Path)|c\.(?:Query|DefaultQuery|Param|PostForm|GetHeader)|os\.Args\b)/;
+
 const SHELL_LITERAL_RE = /^['"]?(?:\/bin\/|\/usr\/bin\/)?(?:sh|bash|zsh|dash|csh|ksh|cmd|cmd\.exe|powershell|pwsh)['"]?$/i;
 const SQL_TAG_RE = /\b(?:SELECT\s+(?:[\s\S]*?\s+)?FROM|DELETE\s+(?:[\w.`"']+\s+)?FROM|UPDATE\s+["'`[\w.$%{}]+(?:\s+(?:AS\s+)?\w+)?\s+SET|INSERT\s+(?:IGNORE\s+|OR\s+\w+\s+)?INTO|REPLACE\s+INTO|CREATE\s+(?:OR\s+REPLACE\s+)?(?:TEMPORARY\s+)?(?:TABLE|VIEW|DATABASE)|ALTER\s+TABLE|DROP\s+(?:TABLE|VIEW|DATABASE))\b/i;
 const CLEARTEXT_EXT_URL_RE = /\b(?:http|ws|ftp):\/\/([^\s"'`>)}]*)/i;
@@ -171,8 +168,6 @@ export function makeEvaluator(lang, inert, htmlPolicy = {}) {
   }
 
   function evalSanitizerCall(fnNode, args, env, evalFn) {
-    const isPy = lang === 'python';
-    const isGo = lang === 'go';
 
     if (lang === 'js') {
       const fnName = fnNode.text;
@@ -226,54 +221,6 @@ export function makeEvaluator(lang, inert, htmlPolicy = {}) {
       }
     }
 
-    if (isPy) {
-      if (fnNode.type === 'attribute') {
-        const objText = field(fnNode, 'object')?.text;
-        const attr = field(fnNode, 'attribute')?.text;
-        const rootRef = env.get(objText?.split('.')[0]);
-        if ((objText === 'os.path' || objText === 'posixpath' || objText === 'ntpath') && attr === 'basename' &&
-            (!rootRef || rootRef.kind === 'namespace')) {
-          return SANITIZED('paths');
-        }
-        if (rootRef?.kind === 'namespace' && PY_HTML_LIBS.has(rootRef.from) &&
-            ['escape', 'clean'].includes(attr)) {
-          return SANITIZED('html');
-        }
-        if (attr === 'utils' ? false : objText === 'werkzeug.utils' && attr === 'secure_filename') {
-          return SANITIZED('paths');
-        }
-      } else if (fnNode.type === 'identifier') {
-        const ref = env.get(fnNode.text);
-        if (ref?.kind === 'import') {
-          if (PY_HTML_LIBS.has(ref.from) && ['escape', 'clean'].includes(ref.name)) return SANITIZED('html');
-          if (['os.path', 'posixpath', 'werkzeug.utils'].includes(ref.from) &&
-              ['basename', 'secure_filename'].includes(ref.name)) {
-            return SANITIZED('paths');
-          }
-        }
-      }
-      // Path(x).name evaluated in member access below
-    }
-
-    if (isGo) {
-      if (fnNode.type === 'selector_expression') {
-        const pkgName = field(fnNode, 'operand')?.text;
-        const sel = field(fnNode, 'field')?.text;
-        const ref = env.get(pkgName);
-        if ((sel === 'Base' && (ref?.from === 'path/filepath' || ref?.from === 'path' || (!ref && (pkgName === 'filepath' || pkgName === 'path'))))) {
-          return SANITIZED('paths');
-        }
-        if ((sel === 'EscapeString' && ref?.from === 'html') ||
-            (sel === 'HTMLEscapeString' && ref?.from === 'html/template') ||
-            (!ref && ((pkgName === 'html' && sel === 'EscapeString') || (pkgName === 'template' && sel === 'HTMLEscapeString')))) {
-          return SANITIZED('html');
-        }
-        if (pkgName === 'strconv' && ['Atoi', 'Itoa', 'ParseInt', 'ParseUint', 'ParseFloat', 'ParseBool', 'FormatInt'].includes(sel) &&
-            (!ref || ref.from === 'strconv')) {
-          return SAFE;
-        }
-      }
-    }
     return null;
   }
 
@@ -491,213 +438,6 @@ export function makeEvaluator(lang, inert, htmlPolicy = {}) {
       return UNKNOWN;
     }
 
-    if (lang === 'python') {
-      if (['integer', 'float', 'true', 'false', 'none'].includes(node.type)) return SAFE;
-      if (node.type === 'identifier') {
-        if (node.text === '__file__') return SAFE;
-        return env.has(node.text) ? env.get(node.text) : { kind: 'ref', name: node.text };
-      }
-      if (node.type === 'parenthesized_expression') return expression(node.namedChild(0), env, depth + 1);
-      if (node.type === 'unary_operator' || node.type === 'not_operator' || node.type === 'comparison_operator') return SAFE;
-      if (node.type === 'string' || node.type === 'concatenated_string') {
-        const interps = node.descendantsOfType('interpolation');
-        if (!interps.length) {
-          const text = node.type === 'concatenated_string'
-            ? node.namedChildren.map(unquote).join('')
-            : unquote(node);
-          return tagLiteralText(text);
-        }
-        return { kind: 'parts', values: interps.slice(0, 24).map(i => expression(field(i, 'expression') || i.namedChild(0), env, depth + 1)) };
-      }
-      if (node.type === 'list' || node.type === 'tuple') {
-        return { kind: 'array', items: node.namedChildren.map(c => expression(c, env, depth + 1)) };
-      }
-      if (node.type === 'dictionary') {
-        const fields = new Map();
-        let allSafe = true;
-        for (const pair of node.namedChildren) {
-          if (pair.type === 'pair') {
-            const keyNode = field(pair, 'key');
-            const val = expression(field(pair, 'value'), env, depth + 1);
-            if (val.kind !== 'literal') allSafe = false;
-            if (keyNode?.type === 'string') fields.set(unquote(keyNode), val);
-          } else {
-            allSafe = false;
-          }
-        }
-        return { kind: 'object', fields, allSafe };
-      }
-      if (node.type === 'conditional_expression') {
-        const parts = node.namedChildren;
-        if (parts.length >= 3) {
-          return { kind: 'parts', isBranch: true, values: [expression(parts[0], env, depth + 1), expression(parts[2], env, depth + 1)] };
-        }
-      }
-      if (['attribute', 'subscript', 'call'].includes(node.type) && PY_SOURCE_RE.test(node.text)) {
-        return { kind: 'input', line: line(node) };
-      }
-      if (node.type === 'subscript') {
-        const baseVal = expression(field(node, 'value'), env, depth + 1);
-        const idxNode = field(node, 'subscript');
-        if (baseVal.kind === 'input') return baseVal;
-        if (baseVal.kind === 'object') {
-          if (idxNode?.type === 'string' && baseVal.fields?.has(unquote(idxNode))) {
-            return baseVal.fields.get(unquote(idxNode));
-          }
-          if (baseVal.allSafe) return SAFE;
-        }
-        return UNKNOWN;
-      }
-      if (node.type === 'attribute') {
-        const obj = field(node, 'object');
-        const attr = field(node, 'attribute')?.text;
-        // Path(x).name -> basename
-        if (attr === 'name' && obj?.type === 'call' && field(obj, 'function')?.text === 'Path') {
-          return SANITIZED('paths');
-        }
-        const baseVal = expression(obj, env, depth + 1);
-        return evalMemberOrImport(baseVal, attr);
-      }
-      if (node.type === 'binary_operator') {
-        const op = field(node, 'operator')?.text || node.children.find(c => !c.isNamed())?.text;
-        if (['-', '*', '/', '//', '**'].includes(op) && expression(field(node, 'left'), env, depth + 1).kind === 'literal' &&
-            expression(field(node, 'right'), env, depth + 1).kind === 'literal') {
-          return SAFE;
-        }
-        return {
-          kind: 'parts',
-          values: [expression(field(node, 'left'), env, depth + 1), expression(field(node, 'right'), env, depth + 1)]
-        };
-      }
-      if (node.type === 'boolean_operator') {
-        return {
-          kind: 'parts',
-          isBranch: true,
-          values: [expression(field(node, 'left'), env, depth + 1), expression(field(node, 'right'), env, depth + 1)]
-        };
-      }
-      if (node.type === 'call') {
-        const fn = field(node, 'function');
-        const args = (field(node, 'arguments')?.namedChildren || []).filter(n => n.type !== 'comment');
-        const san = fn ? evalSanitizerCall(fn, args, env, expression) : null;
-        if (san) return san;
-        if (fn?.type === 'identifier') {
-          if (['int', 'float', 'bool', 'len', 'isinstance'].includes(fn.text)) return SAFE;
-          if (fn.text === 'Path') return { kind: 'parts', values: args.map(a => expression(a, env, depth + 1)) };
-          const argVals = args.map(a => expression(a, env, depth + 1));
-          const calleeVal = env.get(fn.text);
-          if (calleeVal?.kind === 'fn') return substituteParams(calleeVal.returns, argVals);
-          if (calleeVal?.kind === 'identity') return argVals[0] || SAFE;
-          if (calleeVal?.kind === 'helper') return substituteParams(calleeVal.value, argVals);
-          return { kind: 'call', name: fn.text, args: argVals, arg: argVals[0], singleArgument: args.length === 1 };
-        }
-        if (fn?.type === 'attribute') {
-          const obj = field(fn, 'object');
-          const method = field(fn, 'attribute')?.text;
-          if (['startswith', 'endswith', 'isdigit', 'isnumeric', 'isalnum'].includes(method)) return SAFE;
-          if (['strip', 'lstrip', 'rstrip', 'lower', 'upper'].includes(method)) {
-            return expression(obj, env, depth + 1);
-          }
-          if (method === 'format') {
-            const vals = args.map(a => expression(a.type === 'keyword_argument' ? field(a, 'value') : a, env, depth + 1));
-            return { kind: 'parts', values: [expression(obj, env, depth + 1), ...vals] };
-          }
-          if (['Identifier', 'Literal', 'Placeholder'].includes(method) && obj?.text?.endsWith('sql')) {
-            return SANITIZED('sql');
-          }
-          if (fn.text === 'sql.SQL') {
-            return { kind: 'parts', values: args.map(a => expression(a, env, depth + 1)) };
-          }
-          if (['join', 'abspath', 'normpath', 'realpath', 'dirname'].includes(method) && (obj?.text === 'os.path' || obj?.text === 'posixpath')) {
-            const inner = args.map(a => expression(a, env, depth + 1));
-            if (method === 'dirname' && inner.every(v => v.kind === 'literal')) return SAFE;
-            return { kind: 'parts', values: inner };
-          }
-          if (fn.text === 'pathlib.Path') {
-            return { kind: 'parts', values: args.map(a => expression(a, env, depth + 1)) };
-          }
-          const ref = env.get(obj?.text);
-          const argVals = args.map(a => expression(a, env, depth + 1));
-          if (ref?.kind === 'namespace') return { kind: 'invoke', from: ref.from, name: method, args: argVals, arg: argVals[0] };
-        }
-      }
-      return UNKNOWN;
-    }
-
-    if (lang === 'go') {
-      if (['interpreted_string_literal', 'raw_string_literal'].includes(node.type)) return tagLiteral(node);
-      if (['int_literal', 'float_literal', 'imaginary_literal', 'rune_literal', 'true', 'false', 'nil', 'iota'].includes(node.type)) {
-        return SAFE;
-      }
-      if (node.type === 'identifier') return env.has(node.text) ? env.get(node.text) : { kind: 'ref', name: node.text };
-      if (['parenthesized_expression', 'type_conversion_expression'].includes(node.type)) {
-        const inner = field(node, 'operand') || node.namedChild(0);
-        return expression(inner, env, depth + 1);
-      }
-      if (node.type === 'composite_literal' && node.childForFieldName('type')?.type === 'slice_type') {
-        const body = field(node, 'body');
-        return {
-          kind: 'array',
-          items: (body?.namedChildren || []).map(el => expression(el.namedChild(0) || el, env, depth + 1))
-        };
-      }
-      if (node.type === 'unary_expression') {
-        const op = field(node, 'operator')?.text;
-        if (op === '!' || op === '-') return SAFE;
-      }
-      if (node.type === 'binary_expression') {
-        const op = field(node, 'operator')?.text;
-        if (['==', '!=', '<', '<=', '>', '>=', '-', '*', '/', '%', '&&', '||', '&', '^', '|', '<<', '>>'].includes(op)) return SAFE;
-        return {
-          kind: 'parts',
-          values: [expression(field(node, 'left'), env, depth + 1), expression(field(node, 'right'), env, depth + 1)]
-        };
-      }
-      if (GO_SOURCE_RE.test(node.text)) return { kind: 'input', line: line(node) };
-      if (node.type === 'call_expression') {
-        const fn = field(node, 'function');
-        const args = (field(node, 'arguments')?.namedChildren || []).filter(n => n.type !== 'comment');
-        const san = fn ? evalSanitizerCall(fn, args, env, expression) : null;
-        if (san) return san;
-        if (fn?.type === 'identifier') {
-          if (fn.text === 'len') return SAFE;
-          const argVals = args.map(a => expression(a, env, depth + 1));
-          const calleeVal = env.get(fn.text);
-          if (calleeVal?.kind === 'fn') return substituteParams(calleeVal.returns, argVals);
-          return { kind: 'call', name: fn.text, args: argVals, arg: argVals[0], singleArgument: args.length === 1 };
-        }
-        if (fn?.type === 'selector_expression') {
-          const operand = field(fn, 'operand');
-          const sel = field(fn, 'field')?.text;
-          const pkg = operand?.text;
-          if (pkg === 'exec' && sel === 'LookPath' && args[0]) {
-            const target = expression(args[0], env, depth + 1);
-            if (target.kind === 'literal') {
-              return SHELL_LITERAL_RE.test(args[0].text) ? { kind: 'literal', shell: true } : SAFE;
-            }
-          }
-          if (pkg === 'fmt' && ['Sprintf', 'Printf', 'Fprintf', 'Sprint', 'Sprintln'].includes(sel)) {
-            return { kind: 'parts', values: args.map(a => expression(a, env, depth + 1)) };
-          }
-          if ((pkg === 'filepath' || pkg === 'path') && ['Join', 'Clean', 'Abs'].includes(sel)) {
-            return { kind: 'parts', values: args.map(a => expression(a, env, depth + 1)) };
-          }
-          if (pkg === 'strings' && sel === 'Join' && args.length >= 1) {
-            const first = expression(args[0], env, depth + 1);
-            return first.kind === 'array' ? { kind: 'parts', values: first.items } : first;
-          }
-          if (pkg === 'strings' && ['TrimSpace', 'Trim', 'ToLower', 'ToUpper'].includes(sel) && args.length >= 1) {
-            return expression(args[0], env, depth + 1);
-          }
-          if (pkg === 'strings' && ['HasPrefix', 'HasSuffix', 'Contains'].includes(sel)) return SAFE;
-          const ref = env.get(pkg);
-          const argVals = args.map(a => expression(a, env, depth + 1));
-          if (ref?.kind === 'namespace') return { kind: 'invoke', from: ref.from, name: sel, args: argVals, arg: argVals[0] };
-        }
-      }
-      return UNKNOWN;
-    }
-
     return UNKNOWN;
   }
 
@@ -712,14 +452,6 @@ function summarizeHelperBody(lang, params, bodyNode, evalExpr, outerEnv) {
       const id = field(p, 'pattern') || p;
       if (id.type !== 'identifier') return UNKNOWN;
       paramNames.push(id.text);
-    } else if (lang === 'python') {
-      const id = p.type === 'typed_parameter' || p.type === 'default_parameter' ? p.namedChild(0) : p;
-      if (!id || id.type !== 'identifier') return UNKNOWN;
-      paramNames.push(id.text);
-    } else if (lang === 'go') {
-      for (const n of p.namedChildren) {
-        if (n.type === 'identifier') paramNames.push(n.text);
-      }
     }
   }
   const env = new Map(outerEnv);
@@ -758,28 +490,6 @@ function summarizeHelperBody(lang, params, bodyNode, evalExpr, outerEnv) {
             returns.push(ret.namedChildCount ? evalExpr(ret.namedChild(0), env) : SAFE);
           } else return UNKNOWN;
         } else return UNKNOWN;
-      }
-    } else if (lang === 'python') {
-      if (node.type === 'assignment' && field(node, 'left')?.type === 'identifier') {
-        env.set(field(node, 'left').text, evalExpr(field(node, 'right'), env));
-      } else if (node.type === 'return_statement') {
-        returns.push(node.namedChildCount ? evalExpr(node.namedChild(0), env) : SAFE);
-      } else if (['if_statement', 'for_statement', 'while_statement', 'try_statement'].includes(node.type)) {
-        return UNKNOWN;
-      }
-    } else if (lang === 'go') {
-      if (node.type === 'short_var_declaration' || node.type === 'var_declaration') {
-        const left = node.type === 'short_var_declaration' ? field(node, 'left')?.namedChildren : [node.namedChild(0)?.childForFieldName('name')];
-        const right = node.type === 'short_var_declaration' ? field(node, 'right')?.namedChildren : node.namedChild(0)?.childForFieldName('value')?.namedChildren;
-        left?.forEach((l, i) => {
-          if (l?.type === 'identifier') env.set(l.text, right?.[i] ? evalExpr(right[i], env) : SAFE);
-        });
-      } else if (node.type === 'return_statement') {
-        const list = node.namedChildren[0];
-        const firstRet = list?.type === 'expression_list' ? list.namedChild(0) : list;
-        returns.push(firstRet ? evalExpr(firstRet, env) : SAFE);
-      } else if (['if_statement', 'for_statement', 'switch_statement'].includes(node.type)) {
-        return UNKNOWN;
       }
     }
   }
@@ -922,89 +632,7 @@ export function summarize(root, inert, htmlPolicy = {}) {
   return { bindings, moduleBindings, exports, expression: (n, e = bindings) => evalExpr(n, e), imports, ambiguous };
 }
 
-export function pythonInfo(root, inert = () => false) {
-  const imports = new Set(), bindings = new Map(), exports = new Set();
-  const evalExpr = makeEvaluator('python', inert);
-  for (const statement of root.namedChildren) {
-    if (['import_statement', 'import_from_statement'].includes(statement.type)) {
-      const module = field(statement, 'module_name');
-      for (const item of statement.namedChildren) {
-        if (item.id === module?.id || !['aliased_import', 'dotted_name'].includes(item.type)) continue;
-        const name = field(item, 'name')?.text || item.text;
-        const alias = field(item, 'alias')?.text || name;
-        const from = module?.text || name;
-        imports.add(from);
-        bindings.set(alias, { kind: module ? 'import' : 'namespace', name, from });
-      }
-    }
-    const assign = statement.namedChild(0);
-    if (statement.type === 'expression_statement' && assign?.type === 'assignment') {
-      const left = field(assign, 'left');
-      if (left?.type === 'identifier') bindings.set(left.text, evalExpr(field(assign, 'right'), bindings));
-    }
-    if (statement.type === 'function_definition') {
-      const params = field(statement, 'parameters')?.namedChildren || [];
-      if (params.length <= 4) {
-        bindings.set(field(statement, 'name').text, summarizeHelperBody('python', params, field(statement, 'body'), evalExpr, bindings));
-      }
-    }
-  }
-  for (const key of bindings.keys()) exports.add(key);
-  return { imports, bindings, exports, ambiguous: new Set(), expression: (n, e = bindings) => evalExpr(n, e) };
-}
-
-export function goInfo(root, inert = () => false) {
-  const imports = new Set(), bindings = new Map(), exports = new Set();
-  const evalExpr = makeEvaluator('go', inert);
-  for (const spec of root.descendantsOfType('import_spec')) {
-    const rawPath = field(spec, 'path')?.text?.slice(1, -1);
-    if (!rawPath) continue;
-    const alias = field(spec, 'name')?.text || rawPath.split('/').pop();
-    if (alias === '_' || alias === '.') continue;
-    imports.add(rawPath);
-    bindings.set(alias, { kind: 'namespace', from: rawPath });
-  }
-  for (const statement of root.namedChildren) {
-    if (statement.type === 'var_declaration' || statement.type === 'const_declaration') {
-      for (const spec of statement.namedChildren) {
-        const name = field(spec, 'name')?.text;
-        const val = field(spec, 'value')?.namedChild(0);
-        if (!name) continue;
-        bindings.set(name, val ? evalExpr(val, bindings) : SAFE);
-        if (/^[A-Z]/.test(name)) exports.add(name);
-      }
-    }
-    if (statement.type === 'function_declaration') {
-      const name = field(statement, 'name')?.text;
-      if (!name) continue;
-      const params = field(statement, 'parameters')?.namedChildren || [];
-      bindings.set(name, summarizeHelperBody('go', params, field(statement, 'body'), evalExpr, bindings));
-      if (/^[A-Z]/.test(name)) exports.add(name);
-    }
-  }
-  return { imports, bindings, exports, ambiguous: new Set(), expression: (n, e = bindings) => evalExpr(n, e) };
-}
-
-function targets(file, from, modules) {
-  if (file.endsWith('.py')) {
-    const dots = from.match(/^\.+/)?.[0]?.length || 0;
-    const folder = dots ? path.posix.join(path.posix.dirname(file), '../'.repeat(dots - 1)) : '.';
-    const target = path.posix.join(folder, from.slice(dots).replaceAll('.', '/'));
-    return target.startsWith('../') ? [] : [target + '.py', target + '/__init__.py'];
-  }
-  if (file.endsWith('.go')) {
-    if (!modules) return [];
-    const clean = from.replace(/^\.\//, '');
-    const out = [];
-    for (const candidate of modules.keys()) {
-      if (!candidate.endsWith('.go') || candidate === file) continue;
-      const dir = path.posix.dirname(candidate);
-      if (dir === clean || clean.endsWith('/' + dir) || (clean === '.' && dir === path.posix.dirname(file))) {
-        out.push(candidate);
-      }
-    }
-    return out;
-  }
+function targets(file, from) {
   if (!/^\.\.?\//.test(from)) return [];
   const base = path.posix.join(path.posix.dirname(file), from);
   if (base.startsWith('../')) return [];
@@ -1021,7 +649,7 @@ export class ModuleGraph {
     for (const [file, info] of this.modules) {
       for (const from of info.imports || []) {
         const matches = targets(file, from, this.modules).filter(f => this.modules.has(f));
-        if (matches.length === 1 || (file.endsWith('.go') && matches.length)) {
+        if (matches.length === 1) {
           for (const target of matches) edges.push([file, target]);
         }
       }

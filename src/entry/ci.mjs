@@ -1,3 +1,5 @@
+import { webFile } from '../analysis/web-scope.mjs';
+import { stagedWorkspace } from '../mcp/staged.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -28,6 +30,7 @@ function parseArgs(argv) {
     else if (token === '--sarif') args.sarif = argv[++i];
     else if (token === '--markdown') args.markdown = argv[++i];
     else if (token === '--file') args.files.push(argv[++i]);
+    else if (token === '--staged') args.staged = true;
     else if (token === '--changed-only') {
       args.changedOnly = true;
       const next = argv[i + 1];
@@ -192,9 +195,17 @@ export async function runCiGate(argv = process.argv.slice(2)) {
   } else {
     workspace = createFolderWorkspace(resolvedRepo);
   }
+  if (args.staged) {
+    if (!workspace.lockFile || args.changedOnly || args.files.length) throw Error('--staged requires a Git repository and no other scope');
+    workspace = stagedWorkspace(workspace);
+  }
   const { root, git, files, read, readForReview, head } = workspace;
+  function checkReadError(error) {
+    if (args.staged && !['Binary file','Unsupported size or file type'].includes(error.message) &&
+        error.code !== 'ERR_ENCODING_INVALID_ENCODED_DATA') throw error;
+  }
   const policy = loadPolicy(args.policy || process.env.GUARDIAN_POLICY, plugins);
-  const repoFiles = files();
+  const repoFiles = files().filter(webFile);
   const graph = new ModuleGraph();
   const graphChanges = new Map();
 
@@ -203,18 +214,22 @@ export async function runCiGate(argv = process.argv.slice(2)) {
     try {
       const source = read(file);
       const info =
-        file.endsWith('.py') || file.endsWith('.go') || /\b(?:import|export|require)\b/.test(source)
+        /\b(?:import|export|require)\b/.test(source)
           ? await moduleInfo(file, source, policy.htmlPolicy)
           : { bindings: new Map(), exports: new Set() };
       graphChanges.set(file, info);
-    } catch {
+    } catch (error) {
+      checkReadError(error);
       graphChanges.set(file, null);
     }
   }
 
   let targetSet;
   const headSha = head();
-  if (args.files.length) {
+  if (args.staged) {
+    const seeds = new Set(workspace.changes);
+    targetSet = new Set([...seeds, ...graph.update(graphChanges, seeds)]);
+  } else if (args.files.length) {
     const seeds = args.files.map((f) => f.replace(/\\/g, '/').replace(/^\.\//, ''));
     graph.update(graphChanges);
     targetSet = new Set(seeds);
@@ -227,9 +242,11 @@ export async function runCiGate(argv = process.argv.slice(2)) {
     targetSet = new Set(repoFiles);
   }
 
+  const reviewed = new Set();
   const allFindings = [];
   for (const file of targetSet) {
-    if (!fs.existsSync(path.join(root, file))) continue;
+    if (!webFile(file)) continue;
+    if (args.staged ? !workspace.has(file) : !fs.existsSync(path.join(root, file))) continue;
     const perFileFindings = [];
     let primarySource = null;
 
@@ -238,9 +255,11 @@ export async function runCiGate(argv = process.argv.slice(2)) {
       try {
         content = name === 'dependencies' ? readForReview(file) : read(file);
         if (name !== 'dependencies' && primarySource === null) primarySource = content;
-      } catch {
+      } catch (error) {
+        checkReadError(error);
         continue;
       }
+      reviewed.add(file);
       const hits = await plugin.run(file, content, {
         graph,
         denyPackages: policy.denyPackages,
@@ -279,7 +298,7 @@ export async function runCiGate(argv = process.argv.slice(2)) {
   const insights = new Insights(db);
   const hadPriorBaseline = Boolean(insights.baseline);
   const baselineInfo = loadBaselineFile(args.baseline);
-  const health = insights.measure(1, allFindings, false, 'ci gate');
+  const health = insights.measure(1, allFindings, !reviewed.size, 'ci gate');
   db.close();
 
   const mergedPolicy = { ...(policy.gate || {}) };
@@ -295,6 +314,10 @@ export async function runCiGate(argv = process.argv.slice(2)) {
     hasBaseline: baselineInfo.hasBaseline || Boolean(args.state && hadPriorBaseline)
   });
 
+  if (!reviewed.size) {
+    Object.assign(gate, { verdict: 'skipped', score: null, reasons: ['No supported web files in scope.'], passed: true, exitCode: 0 });
+    if (args.writeBaseline) throw Error('Cannot create a baseline without web files');
+  }
   if (args.writeBaseline) {
     fs.mkdirSync(path.dirname(path.resolve(args.writeBaseline)), { recursive: true });
     fs.writeFileSync(
