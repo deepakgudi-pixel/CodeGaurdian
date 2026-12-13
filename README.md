@@ -171,8 +171,9 @@ npm run gate:precommit -- --all  # full-repository strict scan
 The hook scans the files staged in the current commit and prints findings with severity, check name, `file:line`, and a suggested fix. It is a **ratchet**: existing debt stays grandfathered through a local baseline at `.guardian-data/precommit-baseline.json`, so only **new** high-severity findings block the commit. A clean commit costs roughly half a second.
 
 ```text
-✗ Code Guardian · 88/100 · blocked (1 high, 0 medium, 0 low)
-  HIGH   secrets        src/config.mjs:1
+✗ Code Guardian · 88/100 · blocked
+   1 new · 1 high, 0 medium, 0 low across staged files
+  NEW HIGH   secrets        src/config.mjs:1
          Possible hard-coded credential
          ↳ Remove the literal, rotate the credential and use secret storage.
   ! New high-severity findings (1) introduced relative to baseline
