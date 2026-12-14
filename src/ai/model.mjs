@@ -110,7 +110,7 @@ export async function modelReview(
             parameters: t.inputSchema
           }
         }))
-      }, key, 25000, signal);
+      }, key, 45000, signal);
 
     if (!response.ok) {
       if (turn === 0 && [400, 404, 422].includes(response.status)) {
@@ -164,7 +164,7 @@ async function singleShotReview(file, call, key, signal) {
           content: `File: ${file}\n${excerpt}`
         }
       ]
-    }, key, 25000, signal);
+    }, key, 45000, signal);
 
   if (!response.ok) {
     throw Error(`${modelLabel()} status ${response.status}${await readErrorDetail(response)}`);
@@ -202,7 +202,7 @@ export async function modelFix(finding, call, sessionKey) {
           content: `${scrub(finding.message)} at line ${finding.line}\n${context}`
         }
       ]
-    }, key, 25000);
+    }, key, 45000);
 
   if (!response.ok) {
     throw Error(`Fixer unavailable: ${response.status}${await readErrorDetail(response)}`);

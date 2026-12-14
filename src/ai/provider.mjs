@@ -34,7 +34,8 @@ export async function completion(body,key,timeout=45000,signal) {
   if (effectiveKey) headers.Authorization='Bearer '+effectiveKey;
   const response=await fetch('https://openrouter.ai/api/v1/chat/completions',{
     method:'POST',headers,redirect:'error',signal:signal ? AbortSignal.any([signal,AbortSignal.timeout(timeout)]) : AbortSignal.timeout(timeout),
-    body:JSON.stringify({...body,model:'openrouter/free'})
+    // Keep free reasoning models from spending the token budget on unemitted chain-of-thought.
+    body:JSON.stringify({reasoning:{effort:'low',exclude:true},...body,model:'openrouter/free'})
   });
   if ([401,403].includes(response.status)) throw Error(modelLabel()+' authentication failed. Check your key.');
   if (response.status===429) throw Error(modelLabel()+' usage limit reached. Try another model or wait for the quota to reset.');

@@ -136,7 +136,6 @@ async function readApiError(response) {
 
 const chatPayload = (messages, stream) => ({
   max_tokens: 4096,
-  reasoning: { effort: 'low', exclude: true },
   ...(stream ? { stream: true } : {}),
   messages
 });

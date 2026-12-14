@@ -21,8 +21,8 @@ export async function draftPlan({ targets, level, key, head, call, team=false, v
         'Return only JSON {"summary":"...","steps":[{"index":0,"why":"...","verify":"...","replacement":"one source line"}]}. ' +
         'Give one step per provided index. Only replace the exact flagged line. Omit replacement if a safe single-line edit is insufficient. Never reconstruct redactions.') },
       { role: 'user', content: JSON.stringify(evidence) }
-    ], max_tokens: 2200
-  }, key, team?20000:75000);
+    ], max_tokens: 4096
+  }, key, team ? 45000 : 75000);
   if (!response.ok) throw Error('Plan generation failed (' + response.status + ')');
   const parsed = extractJson((await response.json()).choices?.[0]?.message?.content);
   if (!Array.isArray(parsed?.steps)) throw Error('Expected a structured plan. Retry with fewer files.');

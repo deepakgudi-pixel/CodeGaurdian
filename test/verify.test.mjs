@@ -77,7 +77,7 @@ test('free reviewer and fixer roles, with scrubbed context', async () => {
     const call = async () => [[1, 'token = "private-fixture"']];
     await modelReview('a', [{ name: 'review_code', inputSchema: { type: 'object' } }], call);
     assert.equal(await modelFix({ line: 1, file: 'a', message: 'fix' }, call), 'return true');
-    assert.ok(requests.every((r) => r.model === 'openrouter/free'));
+    assert.ok(requests.every((r) => r.model === 'openrouter/free' && r.reasoning?.effort === 'low' && r.reasoning?.exclude === true));
     assert.ok(!JSON.stringify(requests).includes('private-fixture'));
     assert.match(requests[2].messages[0].content, /fixer/);
   } finally {
