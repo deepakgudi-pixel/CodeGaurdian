@@ -105,10 +105,14 @@ export async function syntax(file, source) {
 
 const SECRET_KEY_BODY = '(?:[a-z0-9_-]*?(?:password|passwd|api[_-]?key|client[_-]?secret|jwt[_-]?secret(?:[_-]?key)?|session[_-]?secret|cookie[_-]?secret|signing[_-]?(?:key|secret)|private[_-]?key|secret[_-]?(?:access[_-]?)?key|secret|(?:access|auth|refresh|bearer|api)[_-]?token|token))';
 const SECRET_KEY_RE = new RegExp(`^(?:[a-z0-9_-]+\\.)*${SECRET_KEY_BODY}(?:\\d+)?$`, 'i');
+const NON_SECRET_KEY_RE = /^(?:[a-z0-9_-]+\.)*(?:forgot|reset|change|recover|empty|blank|missing|invalid|incorrect|wrong|weak|valid|validate|check|verify|require|required|confirm|repeat|retype|show|hide|toggle|mask|unmask|has|is|min|max)[_-]?(?:password|passwd)$/i;
+const isSecretKeyName = key => Boolean(key) && SECRET_KEY_RE.test(key) && !NON_SECRET_KEY_RE.test(key);
 const SECRET_TOKEN_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|\b(?:sk_live_[A-Za-z0-9_-]{6,}|rk_live_[A-Za-z0-9_-]{6,}|sk-(?:proj-|ant-|or-v\d+-)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9_]{20,}|AKIA[A-Z0-9]{16}|AIza[0-9A-Za-z_-]{35}|xox[baprs]-[0-9A-Za-z-]{10,}|glpat-[A-Za-z0-9_-]{20,})\b/;
 const DB_URL_RE = /\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|mssql|sqlserver|cockroachdb|amqps?|clickhouse):\/\/([^:\s"'`<>]*):([^\s@"'`<>]+)@/gi;
 const QUOTED_KV_RE = new RegExp(`(?:(["'])(?:[A-Za-z0-9_-]+\\.)*([A-Za-z0-9_-]+)\\1\\s*\\]?|\\b((?:[A-Za-z0-9_-]+\\.)*[A-Za-z0-9_-]+))\\s*(?:\\?\\s*)?(?::\\s*[A-Za-z_][\\w$.<>\\[\\]| ?]{0,36}|\\s+(?:string|str))?\\s*(?::=?|=)\\s*(\`[^\`\\n\${}]*\`|"[^"\\n]*"|'[^'\\n]*')`, 'g');
 const UNQUOTED_KV_RE = /^\s*(?:export\s+|-\s+)?(["']?(?:[A-Za-z0-9_-]+\.)*[A-Za-z0-9_-]+["']?)\s*(?:=|:)\s*(.+)$/;
+const ROUTE_PATH_RE = /^\/[a-z0-9_-]+(?:\/[a-z0-9_-]+)*\/?$/i;
+const UI_COPY_RE = /^(?:(?:invalid|incorrect|wrong|missing|empty|required|weak|forgot|reset)\s+(?:password|passphrase|token|secret|key|credentials?)\??|(?:password|passphrase|token|secret|key|credentials?)\s+(?:is\s+required|cannot\s+be\s+empty|must\s+(?:be|contain|include|have)\b.*|do(?:es)?\s+not\s+match.*|too\s+(?:short|long|weak).*|is\s+(?:invalid|incorrect|missing).*))$/i;
 const PLACEHOLDER_RE = /^(?:changeme|change[_-]?(?:me|this)|replace[_-]?(?:me|this)|replace[_-]?with[_-]?.*|placeholder|todo|fixme|tbd|redacted|\[redacted(?:\s+line)?\]|your[_-].*|<[^>\s]{1,40}>|\[[^\]\s]{1,40}\]|__[A-Z0-9_]{2,40}__|\*{3,}|x{4,}|\.{3,}|-{3,}|none|null|nil|undefined|empty|blank|~|true|false|(?:enter|insert|put|add|set|paste|type)\s+(?:your\s+)?(?:password|passwd|secret|key|token|value|credential).*|(?:password|passwd|api[_-]?key|secret|token)[_-]here)$/i;
 
 function unquoteScalar(raw) {
@@ -133,7 +137,7 @@ function isEnvReference(raw) {
 
 function isPlaceholder(raw) {
   const v = String(raw || '').trim();
-  return !v || PLACEHOLDER_RE.test(v);
+  return !v || PLACEHOLDER_RE.test(v) || ROUTE_PATH_RE.test(v) || UI_COPY_RE.test(v);
 }
 
 function isRealSecretValue(raw, { unquoted = false, minLen = 1 } = {}) {
@@ -157,7 +161,7 @@ export function hasSecretLine(line, { allowUnquoted = false, skipKeyValues = fal
     QUOTED_KV_RE.lastIndex = 0;
     for (let m; (m = QUOTED_KV_RE.exec(line)) !== null;) {
       const key = m[2] || m[3];
-      if (key && SECRET_KEY_RE.test(key) && isRealSecretValue(m[4], { minLen: 3 })) return true;
+      if (isSecretKeyName(key) && isRealSecretValue(m[4], { minLen: 3 })) return true;
     }
   }
 
@@ -166,7 +170,7 @@ export function hasSecretLine(line, { allowUnquoted = false, skipKeyValues = fal
     if (m) {
       const key = unquoteScalar(m[1]).text;
       const rhs = m[2].replace(/\s+#.*$/, '').trim();
-      if (rhs && !rhs.startsWith('#') && SECRET_KEY_RE.test(key) && isRealSecretValue(rhs, { unquoted: true, minLen: 3 })) {
+      if (rhs && !rhs.startsWith('#') && isSecretKeyName(key) && isRealSecretValue(rhs, { unquoted: true, minLen: 3 })) {
         return true;
       }
     }
@@ -994,12 +998,12 @@ async function secretFindings(file, source) {
             const vNode = node.type === 'keyed_element'
               ? (node.namedChild(1)?.namedChild(0) || node.namedChild(1))
               : node.childForFieldName('value');
-            if (k && SECRET_KEY_RE.test(k)) pushIfSecret(node, vNode, ctx);
+            if (isSecretKeyName(k)) pushIfSecret(node, vNode, ctx);
           } else if (['variable_declarator', 'assignment_expression', 'assignment', 'short_var_declaration', 'assignment_pattern', 'required_parameter', 'optional_parameter', 'field_definition', 'public_field_definition'].includes(node.type)) {
             const lhs = node.childForFieldName('name') || node.childForFieldName('property') || node.childForFieldName('pattern') || node.childForFieldName('left');
             const rhs = node.childForFieldName('value') || node.childForFieldName('right');
             const lhsName = ['identifier', 'property_identifier'].includes(lhs?.type) ? lhs.text : memberName(lhs);
-            if (lhsName && SECRET_KEY_RE.test(lhsName)) pushIfSecret(node, rhs, ctx);
+            if (isSecretKeyName(lhsName)) pushIfSecret(node, rhs, ctx);
           } else if ((flowLang === 'js' && node.type === 'call_expression')) {
             const fnText = node.childForFieldName('function')?.text || '';
             const args = node.childForFieldName('arguments')?.namedChildren || [];

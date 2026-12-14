@@ -1280,6 +1280,8 @@ test('secret detection and AI redaction cover compound keys, tokens, DB URLs, .e
   }
 
   const mustIgnore = [
+    ['app.js', "const forgotPassword = '/forgot-password'"],
+    ['app.js', "const emptyPassword = 'Password is required'"],
     ['app.js', 'const passwordLabel = "Enter password";'],
     ['app.ts', 'const ui = { passwordLabel: "Password" };'],
     ['app.js', 'const DB_PASSWORD = process.env.DB_PASSWORD;'],
