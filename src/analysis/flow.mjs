@@ -142,6 +142,7 @@ function tagLiteralText(txt) {
   return {
     kind: 'literal',
     nonEmpty: true,
+    ...(txt.length <= 128 && { text: txt }),
     ...(shell && { shell: true }),
     ...(sql && { sql: true }),
     ...(urlHttp && { urlHttp: true })

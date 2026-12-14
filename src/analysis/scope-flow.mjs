@@ -271,6 +271,9 @@ export function runScopedFlow({ lang, root, info, inert, htmlPolicy = {}, onNode
         innerEnv.set(p.text, defaultForName(p.text));
         localNames.add(p.text);
       } else {
+        if (['assignment_pattern', 'required_parameter', 'optional_parameter'].includes(p.type)) {
+          scanExprClosuresAndNodes(p, innerEnv, visitFn);
+        }
         const targetNode = p;
         for (const id of targetNode.descendantsOfType('identifier')) {
           if (id.parent?.type !== 'type_annotation' && id.parent?.type !== 'qualified_type' && id.parent?.type !== 'type_identifier') {
@@ -395,6 +398,7 @@ export function runScopedFlow({ lang, root, info, inert, htmlPolicy = {}, onNode
       for (const item of stmt.namedChildren.filter(n => n.type === 'variable_declarator')) {
         const nameNode = field(item, 'name');
         const valNode = field(item, 'value');
+        visitFn(item, next);
         if (valNode) scanExprClosuresAndNodes(valNode, next, visitFn);
         if (!valNode) {
           if (nameNode?.type === 'identifier') next.set(nameNode.text, topGlobalVar ? UNKNOWN : SAFE);

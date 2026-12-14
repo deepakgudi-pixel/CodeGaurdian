@@ -103,8 +103,78 @@ export async function syntax(file, source) {
   }
 }
 
-export const secret =
-  /(?:\b(?:password|passwd|api[_-]?key|client[_-]?secret|secret(?:[_-]?key)?|(?:access|auth|refresh)[_-]?token|token)\b|["'](?:password|passwd|api[_-]?key|client[_-]?secret|secret(?:[_-]?key)?|(?:access|auth|refresh)[_-]?token|token)["']\s*\]?)(?:\s*:\s*[A-Za-z_][\w$.<>\[\]| ?]{0,36}|\s+(?:string|str))?\s*(?::=?|=)\s*(?:"[^"\n]{4,}"|'[^'\n]{4,}')|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|\b(?:sk-(?:proj-|ant-)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9_]{20,}|AKIA[A-Z0-9]{16}|AIza[0-9A-Za-z_-]{35}|xox[baprs]-[0-9A-Za-z-]{10,}|glpat-[A-Za-z0-9_-]{20,})/i;
+const SECRET_KEY_BODY = '(?:[a-z0-9_-]*?(?:password|passwd|api[_-]?key|client[_-]?secret|jwt[_-]?secret(?:[_-]?key)?|session[_-]?secret|cookie[_-]?secret|signing[_-]?(?:key|secret)|private[_-]?key|secret[_-]?(?:access[_-]?)?key|secret|(?:access|auth|refresh|bearer|api)[_-]?token|token))';
+const SECRET_KEY_RE = new RegExp(`^(?:[a-z0-9_-]+\\.)*${SECRET_KEY_BODY}(?:\\d+)?$`, 'i');
+const SECRET_TOKEN_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|\b(?:sk_live_[A-Za-z0-9_-]{6,}|rk_live_[A-Za-z0-9_-]{6,}|sk-(?:proj-|ant-|or-v\d+-)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9_]{20,}|AKIA[A-Z0-9]{16}|AIza[0-9A-Za-z_-]{35}|xox[baprs]-[0-9A-Za-z-]{10,}|glpat-[A-Za-z0-9_-]{20,})\b/;
+const DB_URL_RE = /\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|mssql|sqlserver|cockroachdb|amqps?|clickhouse):\/\/([^:\s"'`<>]*):([^\s@"'`<>]+)@/gi;
+const QUOTED_KV_RE = new RegExp(`(?:(["'])(?:[A-Za-z0-9_-]+\\.)*([A-Za-z0-9_-]+)\\1\\s*\\]?|\\b((?:[A-Za-z0-9_-]+\\.)*[A-Za-z0-9_-]+))\\s*(?:\\?\\s*)?(?::\\s*[A-Za-z_][\\w$.<>\\[\\]| ?]{0,36}|\\s+(?:string|str))?\\s*(?::=?|=)\\s*(\`[^\`\\n\${}]*\`|"[^"\\n]*"|'[^'\\n]*')`, 'g');
+const UNQUOTED_KV_RE = /^\s*(?:export\s+|-\s+)?(["']?(?:[A-Za-z0-9_-]+\.)*[A-Za-z0-9_-]+["']?)\s*(?:=|:)\s*(.+)$/;
+const PLACEHOLDER_RE = /^(?:changeme|change[_-]?(?:me|this)|replace[_-]?(?:me|this)|replace[_-]?with[_-]?.*|placeholder|todo|fixme|tbd|redacted|\[redacted(?:\s+line)?\]|your[_-].*|<[^>\s]{1,40}>|\[[^\]\s]{1,40}\]|__[A-Z0-9_]{2,40}__|\*{3,}|x{4,}|\.{3,}|-{3,}|none|null|nil|undefined|empty|blank|~|true|false|(?:enter|insert|put|add|set|paste|type)\s+(?:your\s+)?(?:password|passwd|secret|key|token|value|credential).*|(?:password|passwd|api[_-]?key|secret|token)[_-]here)$/i;
+
+function unquoteScalar(raw) {
+  const s = String(raw || '').trim();
+  if (s.length >= 2 && ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'")) || (s.startsWith('`') && s.endsWith('`')))) {
+    return { text: s.slice(1, -1), quoted: true };
+  }
+  return { text: s, quoted: false };
+}
+
+function isEnvReference(raw) {
+  const v = String(raw || '').trim();
+  if (!v) return false;
+  if (/^(?:\$\{+(?:env:)?[A-Za-z0-9_.]+\}+|\$[A-Za-z_][A-Za-z0-9_.]*|\$\([A-Za-z_][A-Za-z0-9_.]*\)|%[A-Za-z_][A-Za-z0-9_]*%|\{\{\s*[\w.-]+\s*\}\}|\$\{\{\s*[^}]+\s*\}\})$/.test(v)) {
+    return true;
+  }
+  if (/\$\{\{[^}]+\}\}|\$\{[A-Za-z_][^}]*\}/.test(v) && /^[\s\w./:@+-]*(?:\$\{\{[^}]+\}\}|\$\{[A-Za-z_][^}]*\})[\s\w./:@+-]*$/.test(v)) {
+    return true;
+  }
+  return /^(?:process|import\.meta|Bun)\.env(?:\.|\[)|^Deno\.env\.get\b|^os\.environ\b/i.test(v);
+}
+
+function isPlaceholder(raw) {
+  const v = String(raw || '').trim();
+  return !v || PLACEHOLDER_RE.test(v);
+}
+
+function isRealSecretValue(raw, { unquoted = false, minLen = 1 } = {}) {
+  const { text, quoted } = unquoteScalar(raw);
+  const trimmed = text.trim();
+  if (!trimmed || trimmed.length < minLen) return false;
+  if (unquoted && !quoted && (/^[|>][+-]?$/.test(trimmed) || /^[*&][A-Za-z0-9_-]+$/.test(trimmed))) return false;
+  return !isEnvReference(trimmed) && !isPlaceholder(trimmed);
+}
+
+export function hasSecretLine(line, { allowUnquoted = false, skipKeyValues = false } = {}) {
+  if (!line || (allowUnquoted && /^\s*#/.test(line))) return false;
+  if (SECRET_TOKEN_RE.test(line)) return true;
+
+  DB_URL_RE.lastIndex = 0;
+  for (let m; (m = DB_URL_RE.exec(line)) !== null;) {
+    if (isRealSecretValue(m[2])) return true;
+  }
+
+  if (!skipKeyValues) {
+    QUOTED_KV_RE.lastIndex = 0;
+    for (let m; (m = QUOTED_KV_RE.exec(line)) !== null;) {
+      const key = m[2] || m[3];
+      if (key && SECRET_KEY_RE.test(key) && isRealSecretValue(m[4], { minLen: 3 })) return true;
+    }
+  }
+
+  if (allowUnquoted && !/^\s*(?:const|let|var)\b/.test(line)) {
+    const m = UNQUOTED_KV_RE.exec(line);
+    if (m) {
+      const key = unquoteScalar(m[1]).text;
+      const rhs = m[2].replace(/\s+#.*$/, '').trim();
+      if (rhs && !rhs.startsWith('#') && SECRET_KEY_RE.test(key) && isRealSecretValue(rhs, { unquoted: true, minLen: 3 })) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+export const secret = { test: line => hasSecretLine(line, { allowUnquoted: true }) };
 
 const rule = (pattern, severity, message, fix, fileFilter) => ({
   run: (file, source) => {
@@ -848,39 +918,48 @@ const TLS_DISABLE_RE = /\bverify\s*=\s*False\b|rejectUnauthorized\s*:\s*false|In
 const CLEARTEXT_URL_RE = /\b(?:http|ws|ftp):\/\/([^\s"'`>)}]*)/gi;
 const SAFE_HOST_RE = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::(?:\d+|\$\{[^}\s/]*))?(?:[/?#]|$)/i;
 const SAFE_XML_NS_RE = /^(?:www\.w3\.org\/(?:2000\/svg|1999\/(?:xhtml|xlink|02\/22-rdf-syntax-ns)|2001\/XMLSchema)|schemas\.xmlsoap\.org\/|schemas\.microsoft\.com\/|purl\.org\/|www\.opengis\.net\/)/i;
-const SECRET_PROP_RE = /^(?:secret(?:[_-]?key)?|client[_-]?secret|jwt[_-]?secret(?:[_-]?key)?|session[_-]?secret|cookie[_-]?secret|signing[_-]?(?:key|secret)|api[_-]?key|password|passwd|private[_-]?key|auth[_-]?(?:token|secret)|access[_-]?token|refresh[_-]?token)$/i;
-const fallbackSecret = rule(
-  secret,
-  'high',
-  'Possible hard-coded credential',
-  'Remove the literal, rotate the credential and use secret storage.'
-);
+const ENV_OR_YAML_RE = /(?:^|\/)\.env(?:\.[\w.-]+)?$|\.(?:ya?ml)$/i;
+const SECRET_MSG = ['high', 'Possible hard-coded credential', 'Remove the literal, rotate the credential and use secret storage.'];
+
+function scanSecretLines(lines, { allowUnquoted = false, skipKeyValues = false, skipLine = () => false } = {}) {
+  const findings = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (!skipLine(i) && hasSecretLine(lines[i], { allowUnquoted, skipKeyValues })) {
+      findings.push([i + 1, ...SECRET_MSG]);
+    }
+  }
+  return findings;
+}
 
 async function secretFindings(file, source) {
-  const findings = [];
+  const lines = source.split('\n');
   const rawLang = grammars[file.split('.').pop().toLowerCase()];
   if (typeof rawLang !== 'string') {
-    return fallbackSecret.run(file, source);
+    return scanSecretLines(lines, { allowUnquoted: ENV_OR_YAML_RE.test(file) });
   }
   const tree = await safeParse(rawLang, source);
-  if (!tree) return fallbackSecret.run(file, source);
+  if (!tree) return scanSecretLines(lines, { allowUnquoted: ENV_OR_YAML_RE.test(file) });
   const ignoredSpans = [];
   try {
     for (const node of tree.rootNode.descendantsOfType(['comment'])) {
       ignoredSpans.push([node.startIndex, node.endIndex]);
     }
-    const inComment = idx => ignoredSpans.some(([s, e]) => idx >= s && idx < e);
-    const lines = source.split('\n');
-    let offset = 0;
-    for (let i = 0; i < lines.length; i++) {
-      const m = secret.exec(lines[i]);
-      if (m && !inComment(offset + m.index)) {
-        findings.push([i + 1, 'high', 'Possible hard-coded credential', 'Remove the literal, rotate the credential and use secret storage.']);
-      }
-      offset += lines[i].length + 1;
+    const lineStarts = [];
+    for (let i = 0, pos = 0; i < lines.length; i++) {
+      lineStarts.push(pos);
+      pos += lines[i].length + 1;
     }
+    const isScript = ['javascript', 'typescript', 'tsx'].includes(rawLang);
+    const inComment = idx => {
+      const start = lineStarts[idx];
+      const lineLen = lines[idx].trimStart();
+      if (!lineLen) return false;
+      const offset = start + (lines[idx].length - lineLen.length);
+      return ignoredSpans.some(([s, e]) => offset >= s && offset < e);
+    };
+    const findings = scanSecretLines(lines, { allowUnquoted: false, skipKeyValues: isScript, skipLine: inComment });
 
-    if (['javascript', 'typescript', 'tsx'].includes(rawLang)) {
+    if (isScript) {
       const flowLang = 'js';
       const info = summarize(tree.rootNode, inertLiteral);
       const isTsTypeDecl = n => {
@@ -897,7 +976,9 @@ async function secretFindings(file, source) {
         }
         const v = unwrapped ? ctx.eval(unwrapped) : null;
         if (v?.kind === 'literal' && v.nonEmpty) {
-          findings.push([node.startPosition.row + 1, 'high', 'Possible hard-coded credential', 'Remove the literal, rotate the credential and use secret storage.']);
+          const text = constantText(unwrapped) ?? v.text;
+          if (text != null && !isRealSecretValue(text)) return;
+          findings.push([node.startPosition.row + 1, ...SECRET_MSG]);
         }
       };
       runScopedFlow({
@@ -913,11 +994,12 @@ async function secretFindings(file, source) {
             const vNode = node.type === 'keyed_element'
               ? (node.namedChild(1)?.namedChild(0) || node.namedChild(1))
               : node.childForFieldName('value');
-            if (k && SECRET_PROP_RE.test(k)) pushIfSecret(node, vNode, ctx);
-          } else if (['variable_declarator', 'assignment_expression', 'assignment', 'short_var_declaration'].includes(node.type)) {
-            const lhs = node.childForFieldName('name') || node.childForFieldName('left')?.namedChild(0) || node.childForFieldName('left');
-            const rhs = node.childForFieldName('value') || node.childForFieldName('right')?.namedChild(0) || node.childForFieldName('right');
-            if (lhs?.type === 'identifier' && SECRET_PROP_RE.test(lhs.text)) pushIfSecret(node, rhs, ctx);
+            if (k && SECRET_KEY_RE.test(k)) pushIfSecret(node, vNode, ctx);
+          } else if (['variable_declarator', 'assignment_expression', 'assignment', 'short_var_declaration', 'assignment_pattern', 'required_parameter', 'optional_parameter', 'field_definition', 'public_field_definition'].includes(node.type)) {
+            const lhs = node.childForFieldName('name') || node.childForFieldName('property') || node.childForFieldName('pattern') || node.childForFieldName('left');
+            const rhs = node.childForFieldName('value') || node.childForFieldName('right');
+            const lhsName = ['identifier', 'property_identifier'].includes(lhs?.type) ? lhs.text : memberName(lhs);
+            if (lhsName && SECRET_KEY_RE.test(lhsName)) pushIfSecret(node, rhs, ctx);
           } else if ((flowLang === 'js' && node.type === 'call_expression')) {
             const fnText = node.childForFieldName('function')?.text || '';
             const args = node.childForFieldName('arguments')?.namedChildren || [];
@@ -927,8 +1009,9 @@ async function secretFindings(file, source) {
               pushIfSecret(node, args[1], ctx);
             } else if (flowLang === 'js' && /\b(?:jwt|expressJwt|expressjwt)$/.test(fnText) && args[0]) {
               const argVal = ctx.eval(args[0]);
-              if (argVal?.kind === 'object' && argVal.fields?.get('secret')?.kind === 'literal' && argVal.fields.get('secret')?.nonEmpty) {
-                findings.push([node.startPosition.row + 1, 'high', 'Possible hard-coded credential', 'Remove the literal, rotate the credential and use secret storage.']);
+              const sec = argVal?.kind === 'object' ? argVal.fields?.get('secret') : null;
+              if (sec?.kind === 'literal' && sec?.nonEmpty && (sec.text == null || isRealSecretValue(sec.text))) {
+                findings.push([node.startPosition.row + 1, ...SECRET_MSG]);
               }
             }
           }

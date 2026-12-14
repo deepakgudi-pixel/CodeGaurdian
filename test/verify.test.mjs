@@ -1238,3 +1238,84 @@ test('OpenRouter chat retries once when free router emits only empty or reasonin
   assert.equal(calls, 2);
   assert.ok(events.some(([name, payload]) => name === 'token' && payload.text === 'Repository summary ready.'));
 });
+
+test('secret detection and AI redaction cover compound keys, tokens, DB URLs, .env, and YAML without false positives', async t => {
+  const { plugins } = await import('../src/analysis/checks.mjs');
+  const { webFile } = await import('../src/analysis/web-scope.mjs');
+  const { scrub } = await import('../src/ai/model.mjs');
+  const { runCiGate } = await import('../src/entry/ci.mjs');
+
+  assert.ok(webFile('config/app.yml') && webFile('docker-compose.yaml'));
+
+  const mustFlag = [
+    ['app.js', "const DB_PASSWORD = 'hunter2hunter2'"],
+    ['app.js', 'const DB_PASSWORD = "fake-db-pass-1";'],
+    ['app.ts', 'const cfg = { dbPassword: "fake-camel-pass" };'],
+    ['class.ts', "class Config { private dbPassword = 'hunter2hunter2'; }"],
+    ['app.js', 'const cfg = {}; cfg.dbPassword = "fake-member-pass";'],
+    ['app.js', 'const cfg = {}; cfg["DB_PASSWORD"] = "fake-subscript-pass";'],
+    ['app.js', 'const stripeKey = "sk_live_fakeKeyExample1234";'],
+    ['app.js', 'const AWS_SECRET_ACCESS_KEY = "fakeAwsJs987654";'],
+    ['app.js', 'const url = "postgres://appuser:fakeDbPass123@db.example.invalid:5432/app";'],
+    ['app.js', 'const cache = "redis://:fakeRedis55@cache.example.invalid:6379";'],
+    ['.env', 'DB_PASSWORD=fake_unquoted_env_pass'],
+    ['.env.local', 'export AWS_SECRET_ACCESS_KEY=fakeAwsSecretExample987654'],
+    ['.env', 'DATABASE_URL=postgres://appuser:fakeDbPass123@db.example.invalid:5432/app'],
+    ['.env', 'STRIPE_KEY=sk_live_fakeEnvExample1234'],
+    ['config.yml', 'database:\n  password: fake_unquoted_yaml_pass'],
+    ['config.yaml', 'dbPassword: fake_yaml_camel_pass'],
+    ['docker-compose.yml', 'environment:\n  - DB_PASSWORD=fake_compose_env_pass'],
+    ['deploy.yaml', 'aws_secret_access_key: fakeAwsYaml987654']
+  ];
+  for (const [file, source] of mustFlag) {
+    const hits = await plugins.secrets.run(file, source);
+    assert.ok(hits.length > 0, `Expected secret finding in ${file}: ${source}`);
+    const scrubbed = scrub(source);
+    if (source.includes('\n')) {
+      assert.match(scrubbed, /\[REDACTED LINE\]/, `Expected scrub to redact line in ${file}`);
+      assert.doesNotMatch(scrubbed, /fake_unquoted_yaml_pass|fake_compose_env_pass/);
+    } else {
+      assert.equal(scrubbed, '[REDACTED LINE]', `Expected scrub to redact ${file}: ${source}`);
+    }
+  }
+
+  const mustIgnore = [
+    ['app.js', 'const passwordLabel = "Enter password";'],
+    ['app.ts', 'const ui = { passwordLabel: "Password" };'],
+    ['app.js', 'const DB_PASSWORD = process.env.DB_PASSWORD;'],
+    ['app.js', 'const dbPassword = import.meta.env.VITE_DB_PASS;'],
+    ['app.js', 'const dbPassword = "changeme";'],
+    ['app.js', 'const fallback = "changeme"; const cfg = { dbPassword: fallback };'],
+    ['app.js', 'const url = `postgres://user:${process.env.DB_PASSWORD}@db.example.invalid:5432/app`;'],
+    ['app.js', 'const placeholderUrl = "postgres://user:changeme@db.example.invalid:5432/app";'],
+    ['app.js', 'const userOnly = "postgres://appuser@db.example.invalid:5432/app";'],
+    ['.env', 'DB_PASSWORD=changeme'],
+    ['.env', 'DB_PASSWORD=${REAL_DB_PASSWORD}'],
+    ['.env', 'AWS_SECRET_ACCESS_KEY=$MY_AWS_SECRET'],
+    ['.env', 'DATABASE_URL=postgres://user:${DB_PASS}@db.example.invalid:5432/app'],
+    ['.env', '# DB_PASSWORD=fake_comment_secret'],
+    ['config.yml', 'passwordLabel: Enter your password'],
+    ['config.yml', 'password: CHANGEME'],
+    ['config.yml', 'password: ${DB_PASSWORD}'],
+    ['config.yml', 'token: ${{ secrets.DEPLOY_TOKEN }}'],
+    ['config.yaml', '# password: fake_comment_yaml']
+  ];
+  for (const [file, source] of mustIgnore) {
+    const hits = await plugins.secrets.run(file, source);
+    assert.deepEqual(hits, [], `Unexpected secret finding in ${file}: ${source}`);
+    assert.equal(scrub(source), source, `Expected scrub not to alter safe ${file}: ${source}`);
+  }
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'guardian-yaml-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(dir, 'deploy.yml'), 'database:\n  db_password: fake_yaml_secret_123\n');
+  const blocked = await runCiGate([dir, '--quiet']);
+  assert.equal(blocked.verdict, 'blocked');
+  assert.deepEqual(blocked.findings.map(f => `${f.file}:${f.check}`), ['deploy.yml:secrets']);
+
+  fs.writeFileSync(path.join(dir, 'deploy.yml'), 'database:\n  password: ${DB_PASSWORD}\n  fallback: changeme\n');
+  const ready = await runCiGate([dir, '--quiet']);
+  assert.equal(ready.verdict, 'passed');
+  assert.equal(ready.passed, true);
+  assert.equal(ready.findings.length, 0);
+});
