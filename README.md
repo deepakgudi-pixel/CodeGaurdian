@@ -29,7 +29,9 @@ Stop the demo with Ctrl+C. Each launch creates a fresh sample.
 
 ## Review your own repository
 
-Guardian reviews JavaScript and TypeScript (including JSX, TSX, CommonJS and ES modules), HTML, CSS, JSON/JSONC, environment files, `.npmrc`, and npm, Yarn and pnpm lockfiles. Other files are outside the review scope. In a mixed repository, the score reflects only these web files.
+Guardian reviews JavaScript and TypeScript (including JSX, TSX, CommonJS and ES modules), HTML, CSS, JSON/JSONC, YAML, environment files, `.npmrc`, and npm, Yarn and pnpm lockfiles. Other files are outside the review scope. In a mixed repository, the score reflects only these web files.
+
+A fresh checkout includes one bundled npm advisory for offline tests; run `npm run advisories:update` (and restart active watchers) to load the full local OSV npm advisory index.
 
 Run `npm start` and open [the workspace](http://127.0.0.1:4318). Choose a listed repository, browse for a folder, or connect GitHub for a read-only snapshot. **Choose the local Git folder you edit to get reviews on save.**
 
