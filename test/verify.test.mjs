@@ -1321,3 +1321,76 @@ test('secret detection and AI redaction cover compound keys, tokens, DB URLs, .e
   assert.equal(ready.passed, true);
   assert.equal(ready.findings.length, 0);
 });
+
+test('pre-write checks folded tokens, explicit Base64 calls and benign lookalikes', async () => {
+  const { checkContent } = await import('../src/analysis/content.mjs');
+  const check = content => checkContent({ file:'src/config.ts', content });
+  const token = ['sk_live_', 'fixture1234'].join('');
+  const encoded = Buffer.from(token).toString('base64');
+  for (const source of [
+    'const x = "sk_live_" + "fixture1234";',
+    'const x = `sk_live_${"fixture1234"}`;',
+    'const x = "postgres://" + "user:fixture1234@localhost/test";',
+    `const x = Buffer.from("${encoded}", "base64");`,
+    `const x = atob("${encoded}");`
+  ]) {
+    const result = await check(source);
+    assert.deepEqual(result,{verdict:'blocked',findings:[{check:'secrets',line:1}]});
+  }
+  for (const source of [
+    'const x = "sk_live_" + process.env.KEY;',
+    'const x = "password" + " required";',
+    'const x = atob("SGVsbG8=");',
+    `const x = Buffer.from("${encoded}", "utf8");`,
+    `// const x = atob("${encoded}");`,
+    'container.innerHTML = "";'
+  ]) assert.equal((await check(source)).verdict, 'clear');
+  assert.equal((await check('db.query("SELECT * FROM users WHERE id = " + req.query.id);')).findings[0].check,'injection');
+  await assert.rejects(check('a'.repeat(524289)));
+});
+
+test('pre-write CLI enforces host decisions without mutating files or disclosing inputs', async t => {
+  const {spawnSync} = await import('node:child_process');
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(),'guardian-hook-'));
+  t.after(()=>fs.rmSync(cwd,{recursive:true,force:true}));
+  const file = path.join(cwd,'view.js');
+  const original='el.textContent = input;';
+  fs.writeFileSync(file, original);
+  const run=(mode,input)=>{
+    const r=spawnSync(process.execPath,[fromRoot('src/entry/prewrite.mjs'),mode],{
+      cwd,input:JSON.stringify(input),encoding:'utf8',env:{PATH:process.env.PATH}
+    });
+    assert.doesNotMatch(r.stdout+r.stderr,/fixture1234|innerHTML|view\.js/);
+    return [r.status,JSON.parse(r.stdout)];
+  };
+  const content='const x = "sk_live_" + "fixture1234";';
+  assert.equal(run('--json',{file,content})[0],1);
+  assert.equal(run('--json',{file,content:original})[0],0);
+  assert.equal(run('--json',{file})[0],2);
+  assert.equal(run('--json',{file:'data.py',content})[1].verdict,'skipped');
+  const write={tool_name:'Write',tool_input:{file_path:file,content}};
+  const cursor=run('--cursor',write)[1];
+  assert.equal(cursor.permission,'deny');
+  assert.equal(cursor.decision,'deny');
+  const edit={tool_name:'Edit',tool_input:{file_path:file,old_string:'textContent',new_string:'innerHTML'}};
+  assert.equal(run('--claude',edit)[1].hookSpecificOutput.permissionDecision,'deny');
+  edit.tool_input.old_string='missing';
+  assert.equal(run('--claude',edit)[1].hookSpecificOutput.permissionDecision,'deny');
+  write.tool_input.content=original;
+  assert.deepEqual(run('--claude',write),[0,{}]);
+  assert.equal(fs.readFileSync(file,'utf8'),original);
+});
+
+test('stdio MCP check_content reviews unsaved files and returns only rule IDs and positions', async t => {
+  const { Client }=await import('@modelcontextprotocol/sdk/client/index.js');
+  const { StdioClientTransport }=await import('@modelcontextprotocol/sdk/client/stdio.js');
+  const repo=fs.mkdtempSync(path.join(os.tmpdir(),'guardian-proposal-'));
+  execFileSync('git',['init','-q',repo]);
+  const client=new Client({name:'guardian-test',version:'1.0.0'});
+  t.after(async()=>{await client.close();fs.rmSync(repo,{recursive:true,force:true})});
+  await client.connect(new StdioClientTransport({command:process.execPath,args:[fromRoot('src/mcp/server.mjs')],env:{GUARDIAN_REPO:repo,PATH:process.env.PATH}}));
+  assert.equal((await client.listTools()).tools.length,27);
+  const result=await client.callTool({name:'check_content',arguments:{file:'new.js',content:'el.innerHTML = input;'}});
+  assert.deepEqual(JSON.parse(result.content[0].text),{verdict:'blocked',findings:[{check:'xss',line:1}]});
+  assert.deepEqual(fs.readdirSync(repo),['.git']);
+});

@@ -84,7 +84,7 @@ export async function modelReview(
   signal
 ) {
   const allowed = tools.filter(
-    (t) => ['review_code', 'get_diff'].includes(t.name) || t.name.startsWith('check_')
+    (t) => ['review_code', 'get_diff'].includes(t.name) || (t.name.startsWith('check_') && t.name !== 'check_content')
   );
 
   const messages = [

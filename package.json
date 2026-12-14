@@ -9,6 +9,7 @@
     "hosted": "node src/entry/hosted.mjs",
     "webhook-proxy": "node src/entry/webhook-proxy.mjs",
     "ci:gate": "node src/entry/ci.mjs",
+    "prewrite": "node src/entry/prewrite.mjs",
     "gate:precommit": "node scripts/pre-commit.mjs",
     "gate:baseline": "node src/entry/ci.mjs . --policy config/gate-policy.json --write-baseline config/gate-baseline.json --quiet",
     "hooks:install": "node scripts/install-hooks.mjs",

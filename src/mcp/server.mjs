@@ -1,3 +1,4 @@
+import { checkContent } from '../analysis/content.mjs';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
@@ -23,6 +24,13 @@ function registerTool(name, description, schema, handler) {
 
 const graph = new ModuleGraph();
 const policy = loadPolicy(process.env.GUARDIAN_POLICY, plugins);
+
+registerTool('check_content', 'Review proposed web file content without writing it', {
+  file: fileSchema, content: z.string()
+}, async args => {
+  try { return await checkContent(args, policy); }
+  catch { throw Error('Cannot review proposed content'); }
+});
 
 // Only static summaries cross file boundaries. The model cannot request this tool.
 registerTool('prepare_review', 'Refresh JavaScript and TypeScript import summaries', {

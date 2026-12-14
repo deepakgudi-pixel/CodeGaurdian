@@ -2,7 +2,7 @@
 
 Code Guardian is a local-first code review platform for **web development** that combines **four specialized AI workflows with MCP tool calling and human-in-the-loop remediation**.
 
-It reviews files on save and tracks dependencies across files. OpenRouter powers the reviewer, fixer, chat and remediation planner. The reviewer can request read-only tools from a custom 26-tool MCP server. You inspect and approve each patch before Guardian changes a file.
+With the optional pre-write hook, Guardian checks proposed agent edits before they reach disk. It reviews files on save and tracks dependencies across files. OpenRouter powers the reviewer, fixer, chat and remediation planner. The reviewer can request read-only tools from a custom 27-tool MCP server. You inspect and approve each patch before Guardian changes a file.
 
 **A clean save can still leave the repository blocked.** The console shows the result of the selected scan alongside the health of the whole repository.
 
@@ -41,6 +41,18 @@ Use **Switch repo** in the console, or press **⌘ K** on macOS or **Ctrl K** on
 | --- | --- |
 | ![Repository browser](docs/workspace.png) | ![Searchable repository picker](docs/repository-switcher.png) |
 
+## Check an AI edit before it lands
+
+Run this from the Guardian checkout after `npm ci`. The example passes a proposed JavaScript file through stdin. It never creates `view.js`.
+
+```sh
+echo '{"file":"view.js","content":"el.innerHTML = input;"}' | npm run --silent prewrite
+```
+
+The expected result is `{"verdict":"blocked","findings":[{"check":"xss","line":1}]}` with exit code 1. Change the assignment to `el.textContent = input;` for a clear result.
+
+[Configure the agent hook](docs/reference.md#pre-write-checks) for supported Write and Edit calls. It checks one proposed file locally for high-severity credentials, XSS and injection. The agent host enforces the decision.
+
 ## How a save becomes a review
 
 The [watcher](src/entry/app.mjs) checks file metadata about every 1.2 seconds. It compares content hashes for changed files and rechecks affected importers. Unsaved editor changes are invisible, and rapid saves can be combined.
@@ -67,7 +79,7 @@ flowchart TD
     D --> G[AI chat]
     D --> H[Remediation planner]
     E -->|Permitted read-only requests| C
-    C --> I[12 analysis tools]
+    C --> I[13 analysis tools]
     C --> J[2 repository tools]
     C --> K[5 Git tools]
     C --> L[3 review tools]
@@ -97,7 +109,7 @@ The saved plan shows each decision and its reason. Only accepted proposals that 
 This [collaboration loop](src/ai/collaboration.mjs) uses separate role prompts through the same OpenRouter provider, with up to six requests per run. Chat stays separate. **Draft plan** remains available for a single request.
 
 <details>
-<summary><strong>Explore all 26 MCP tools</strong></summary>
+<summary><strong>Explore all 27 MCP tools</strong></summary>
 
 Guardian controls which tools each workflow can use. The reviewer can request read-only tools for the selected file. Only the app can authorize a file change.
 
@@ -105,7 +117,8 @@ Guardian controls which tools each workflow can use. The reviewer can request re
 
 | Tool | Purpose |
 | --- | --- |
-| `check_secrets` | Flag exposed credentials and API keys. |
+| `check_content` | Inspect a proposed web file in memory before writing. |
+| `check_secrets` | Flag exposed credentials, including split tokens and explicit Base64 decoding. |
 | `check_injection` | Detect SQL and command injection patterns. |
 | `check_xss` | Flag potentially unsafe HTML rendering. |
 | `check_paths` | Identify unsafe filesystem access patterns. |

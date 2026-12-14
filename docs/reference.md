@@ -44,10 +44,11 @@ Try asking **“Which files depend on this module?”** or **“Why is the repos
 
 MCP stands for **Model Context Protocol**. Guardian starts a [separate Node.js process](../src/mcp/server.mjs) for its repository tools. The app communicates with it over standard input and output. This keeps model requests separate from the code that reads and changes files.
 
-The main server exposes 26 tools. The app chooses which ones each workflow can use.
+The main server exposes 27 tools. The app chooses which ones each workflow can use.
 
 | Purpose | Tools |
 | --- | --- |
+| Proposed content | `check_content` |
 | Static review | `check_secrets`, `check_injection`, `check_xss`, `check_paths`, `check_network`, `check_dependencies`, `check_error_handling`, `check_dead_code`, `check_complexity`, `check_duplication`, `check_css`, `check_hygiene` |
 | Import relationships | `prepare_review`, `repository_graph` |
 | Git context | `get_diff`, `get_file_history`, `blame_lines`, `find_co_changed_files`, `get_commit_details` |
@@ -224,3 +225,59 @@ Run `npm run accuracy:synthetic` with the default policy. The 776 generated case
 Set `GUARDIAN_REPORT_FILE` to a new file path to save counts, rates and case outcomes without source excerpts. Inspect each language, rule and language/rule combination. False-positive rate is the number of false alarms divided by all safe cases. Undefined ratios appear as N/A. Public suites are reported separately because upstream policies can differ.
 
 Run `npm run accuracy:external` for 46 pinned [Microsoft SDL](https://github.com/microsoft/eslint-plugin-sdl) and [React](https://github.com/jsx-eslint/eslint-plugin-react/blob/master/docs/rules/no-danger.md) examples. The initial evaluation measured 9 true positives, 4 false positives, 20 true negatives and 13 misses. These labels measure agreement with upstream rules. For example, React's no-danger rule includes empty HTML on native elements, which Guardian allows. Keep the full counts when comparing changes.
+
+## Pre-write checks
+
+The [pre-write CLI](../src/entry/prewrite.mjs) and MCP tool `check_content` take `{"file":"src/view.js","content":"..."}`. Supply the full proposed text. The file need not exist. The CLI reads one JSON object from stdin and prints one JSON result. It runs locally without an AI key. The MCP tool reports findings to its caller. It cannot independently prevent a write.
+
+| CLI verdict | Exit | Meaning |
+| --- | --- | --- |
+| `clear` | 0 | No high-severity hit in the three checks |
+| `skipped` | 0 | File outside Guardian's web scope |
+| `blocked` | 1 | High-severity finding under the configured policy |
+| `error` | 2 | Unable to check the proposal |
+
+Results contain up to 50 rule names and line numbers. Guardian does not echo source or send it to OpenRouter. Text is limited to 512 KiB and the stdin envelope to 4 MiB. Existing high findings elsewhere in the same file can block an edit. Cross-file analysis still runs after a save.
+
+### Claude Code
+
+Merge this example into the project's `.claude/settings.json`. Replace the example path with the absolute path to your trusted Guardian installation. Keep the escaped quotes for paths with spaces.
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [{
+      "matcher": "^(Write|Edit)$",
+      "hooks": [{
+        "type": "command",
+        "command": "node \"/absolute/path/to/Code Guardian/src/entry/prewrite.mjs\" --claude"
+      }]
+    }]
+  }
+}
+```
+
+The [Claude Code hook](https://code.claude.com/docs/en/hooks) returns a denial for blocked or invalid proposals. A clear or skipped result leaves normal host permissions in place.
+
+### Cursor
+
+The experimental Cursor adapter accepts `preToolUse` events. Merge this example into `.cursor/hooks.json` using the same absolute-path convention. Check your [Cursor version's hook support](https://cursor.com/docs/agent/hooks) and test in a disposable project before relying on enforcement.
+
+```json
+{
+  "version": 1,
+  "hooks": {
+    "preToolUse": [{
+      "matcher": "^(Write|Edit)$",
+      "command": "node \"/absolute/path/to/Code Guardian/src/entry/prewrite.mjs\" --cursor"
+    }]
+  }
+}
+```
+
+### Coverage and limits
+
+- Write checks the supplied file content. Edit reads an existing regular file under the hook's working directory and simulates an exact string replacement in memory. Ambiguous edits require `replace_all`. Unsupported edit shapes, symlinks and unreadable targets are denied.
+- Verify installation by asking the agent to write the README's synthetic example in a scratch checkout. Confirm the host denies it and the file remains absent. Then try the safe example.
+- Shell commands, patch tools and other writes outside the configured matcher are outside this hook's coverage. Host startup failures and timeouts depend on the host's own policy.
+- The JavaScript and TypeScript checks inspect folded literals and up to 4,096 Base64 characters passed explicitly to `atob` or `Buffer.from(value, 'base64')`. They look for known token formats and credential-bearing database URLs. They do not execute code or decode arbitrary strings.

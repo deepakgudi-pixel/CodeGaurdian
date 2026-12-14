@@ -935,6 +935,25 @@ function scanSecretLines(lines, { allowUnquoted = false, skipKeyValues = false, 
   return findings;
 }
 
+// Fold literals only. Never evaluate repository code or decode arbitrary blobs.
+function hiddenCredential(node) {
+  let text;
+  if (node.type === 'call_expression') {
+    const fn = node.childForFieldName('function')?.text;
+    if (fn !== 'Buffer.from' && fn !== 'atob') return false;
+    const args = node.childForFieldName('arguments')?.namedChildren || [];
+    if (fn === 'Buffer.from' && constantText(args[1])?.toLowerCase() !== 'base64') return false;
+    const encoded = constantText(args[0]);
+    if (!encoded || encoded.length > 4096 || !/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)) return false;
+    const bytes = Buffer.from(encoded, 'base64');
+    if (bytes.toString('base64').replace(/=+$/, '') !== encoded.replace(/=+$/, '')) return false;
+    text = bytes.toString('utf8');
+  } else if (node.type === 'binary_expression' || node.type === 'template_string') {
+    text = constantText(node);
+  }
+  return Boolean(text && hasSecretLine(text, { skipKeyValues: true }));
+}
+
 async function secretFindings(file, source) {
   const lines = source.split('\n');
   const rawLang = grammars[file.split('.').pop().toLowerCase()];
@@ -972,6 +991,9 @@ async function secretFindings(file, source) {
         }
         return false;
       };
+      for (const node of tree.rootNode.descendantsOfType(['binary_expression','template_string','call_expression'])) {
+        if (hiddenCredential(node) && !isTsTypeDecl(node)) findings.push([node.startPosition.row + 1, ...SECRET_MSG]);
+      }
       const pushIfSecret = (node, valNode, ctx) => {
         if (!valNode) return;
         let unwrapped = unwrapTs(valNode);

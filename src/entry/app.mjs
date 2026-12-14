@@ -223,7 +223,7 @@ async function scan(scope) {
       run.notes.push(name + ' advisory coverage limited or stale. Run npm run advisories:update and restart.');
     }
   }
-  const checkTools = toolset.filter((tool) => tool.name.startsWith('check_'));
+  const checkTools = toolset.filter((tool) => (tool.name.startsWith('check_') && tool.name !== 'check_content'));
 
   const reviewFiles = [];
   const nextActive = new Map(active);
