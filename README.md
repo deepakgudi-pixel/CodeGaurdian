@@ -1,61 +1,75 @@
 # Code Guardian
 
-Code Guardian is a local-first code review platform for **web development** that combines **four specialized AI workflows with MCP tool calling and human-in-the-loop remediation**.
+**Local-first AI code review for web development — with human approval before any code changes.**
 
-With the optional pre-write hook, Guardian checks proposed agent edits before they reach disk. It reviews files on save and tracks dependencies across files. OpenRouter powers the reviewer, fixer, chat and remediation planner. The reviewer can request read-only tools from a custom 27-tool MCP server. You inspect and approve each patch before Guardian changes a file.
+Code Guardian watches your files as you save them, catches secrets, XSS, injection, and dependency issues instantly, and can suggest AI-powered fixes — but **nothing touches your disk without your approval.**
 
-**A clean save can still leave the repository blocked.** The console shows the result of the selected scan alongside the health of the whole repository.
 
-[Watch the two-minute walkthrough](docs/walkthrough.mp4) · [Run the demo](#run-the-demo) · [See evaluation results](#evaluation) · [Read the reference](docs/reference.md)
+---
 
-![Review console showing repository health, scan findings and Git history](docs/review-console.png)
+## The problem
 
-## Run the demo
+AI coding agents write code fast, but they can slip in bugs, exposed secrets, and broken patches. Traditional code review happens too late — after you push.
 
-You need Git and Node.js 22.16 or later. From the project root, run
+## The solution
+
+Code Guardian is a local companion that reviews code **on save**, before issues reach your repository.
+
+- **Instant:** Static checks run as you save (secrets, XSS, SQL injection, path traversal, bad whitespace, and more)
+- **Optional AI:** Reviewer, Fixer, Chat, and Remediation Planner through a custom MCP server
+- **You stay in control:** Every AI-proposed edit needs your explicit approval. AI never writes to your files behind your back
+- **Private by default:** Runs locally. No GitHub account or AI key required. OpenRouter is opt-in
+
+## See it in action
 
 ```sh
 npm ci
 npm run demo
+# Open http://127.0.0.1:4317
 ```
 
-Open [the demo console](http://127.0.0.1:4317). Guardian prints the path to a temporary Git repository in your terminal. The demo runs locally without a GitHub account or an AI key.
+The demo spins up a temporary Git repo. Save a file with a vulnerability (e.g. `el.innerHTML = input`), watch it get flagged, then approve or reject the suggested fix — all locally, no AI key needed.
 
-1. **Save a clean file.** Create `reset.css` in the temporary repository and save `body { margin: 0; }`. The new scan shows **Ready**. Repository health stays **Blocked** because the synthetic credential in `.env.example` is still there.
-2. **Trace a finding.** Open **Architecture** and select `view.ts`. The graph shows that `ui.js` imports its title. Change the title to a fixed string and save. Guardian rechecks both files.
-3. **Apply a fix.** Select the initial scan, filter for `billing.ts`, and expand the proposed patch. Choose **Approve and apply** to remove the trailing whitespace. The next scan verifies the edit.
+## Tech stack
 
-Stop the demo with Ctrl+C. Each launch creates a fresh sample.
+| Layer | Technology |
+|-------|------------|
+| Runtime | Node.js 22.16+ (ESM) |
+| Parsing | Tree-sitter (WASM) — JS, TS, JSX, TSX, HTML, CSS |
+| Protocol | Model Context Protocol (MCP) — custom 27-tool server |
+| Database | SQLite (scan history) |
+| AI | OpenRouter (optional, local-first by default) |
+| Editor | VS Code extension (included) |
 
-## Review your own repository
+## Key features
 
-Guardian reviews JavaScript and TypeScript (including JSX, TSX, CommonJS and ES modules), HTML, CSS, JSON/JSONC, YAML, environment files, `.npmrc`, and npm, Yarn and pnpm lockfiles. Other files are outside the review scope. In a mixed repository, the score reflects only these web files.
+**Static analysis (13 checks)**
+- Credentials, tokens, and split/Base64 secrets
+- XSS: unsafe HTML rendering (`innerHTML`, `dangerouslySetInnerHTML`, etc.)
+- SQL and command injection
+- Unsafe filesystem and network access
+- Dependency advisories (npm, Yarn, pnpm lockfiles)
+- Error handling, dead code, complexity, duplication, CSS, hygiene
 
-A fresh checkout includes one bundled npm advisory for offline tests; run `npm run advisories:update` (and restart active watchers) to load the full local OSV npm advisory index.
+**AI workflows (OpenRouter optional)**
+- Reviewer — flags issues with line-level detail
+- Fixer — proposes single-line replacements for your review
+- Chat — explains findings using repository evidence
+- Remediation planner — coordinates fixes across multiple files
 
-Run `npm start` and open [the workspace](http://127.0.0.1:4318). Choose a listed repository, browse for a folder, or connect GitHub for a read-only snapshot. **Choose the local Git folder you edit to get reviews on save.**
+**Human-in-the-loop safety**
+- Every AI edit requires your approval via the console
+- Patch verification: Git revision + HMAC signature + before/after file checks
+- Stale patches are rejected automatically if the file changed
+- Pre-write hook for agent edits (Claude/Cursor compatible)
 
-Use **Switch repo** in the console, or press **⌘ K** on macOS or **Ctrl K** on Windows and Linux. Search by name or path and press **Enter** to open the first match.
+**Developer experience**
+- Watches your local Git checkout; reviews on save (~1.2s polling)
+- Repository health dashboard: Ready / Needs work / Blocked
+- Import graph: trace findings across dependent files
+- CI gate + pre-commit ratchet (`npm run ci:gate`)
 
-| Choose a repository | Switch during review |
-| --- | --- |
-| ![Repository browser](docs/workspace.png) | ![Searchable repository picker](docs/repository-switcher.png) |
-
-## Check an AI edit before it lands
-
-Run this from the Guardian checkout after `npm ci`. The example passes a proposed JavaScript file through stdin. It never creates `view.js`.
-
-```sh
-echo '{"file":"view.js","content":"el.innerHTML = input;"}' | npm run --silent prewrite
-```
-
-The expected result is `{"verdict":"blocked","findings":[{"check":"xss","line":1}]}` with exit code 1. Change the assignment to `el.textContent = input;` for a clear result.
-
-[Configure the agent hook](docs/reference.md#pre-write-checks) for supported Write and Edit calls. It checks one proposed file locally for high-severity credentials, XSS and injection. The agent host enforces the decision.
-
-## How a save becomes a review
-
-The [watcher](src/entry/app.mjs) checks file metadata about every 1.2 seconds. It compares content hashes for changed files and rechecks affected importers. Unsaved editor changes are invisible, and rapid saves can be combined.
+## Architecture
 
 ```mermaid
 flowchart LR
@@ -66,8 +80,6 @@ flowchart LR
     C -->|Optional| F[OpenRouter review]
     F -->|Revision still matches| D
 ```
-
-## MCP server and AI workflows
 
 ```mermaid
 flowchart TD
@@ -94,97 +106,43 @@ flowchart TD
     M -->|Edit applied or reverted| P[Automatic rescan]
 ```
 
-The [MCP server](src/mcp/server.mjs) runs in a separate Node.js process. It gives the app tools to inspect code, read Git history and verify patches. When you approve an edit, Guardian checks the Git revision and file contents again. If the file has changed, the patch is rejected.
-
-**OpenRouter is optional.** The reviewer flags issues, the fixer proposes line edits, chat answers questions using repository evidence, and the planner coordinates fixes across files. Static results appear while AI review runs in the background. Guardian discards stale responses.
-
-Review [OpenRouter setup and privacy](docs/reference.md#openrouter-and-automatic-review) before enabling it. Excerpts and diffs can leave your machine, and redaction can miss sensitive text.
-
-### Run a collaborative review
-
-In a local checkout, open **Fix plans**, select up to six eligible findings in different files, and choose **Run agent review**. The planner proposes a strategy. The reviewer decides which findings to delegate to the fixer and which need manual attention. The fixer can decline. The reviewer can accept a proposal, request one revision or leave the change to you.
-
-The saved plan shows each decision and its reason. Only accepted proposals that pass the local patch checks reach the approval screen. You decide whether to apply each edit.
-
-This [collaboration loop](src/ai/collaboration.mjs) uses separate role prompts through the same OpenRouter provider, with up to six requests per run. Chat stays separate. **Draft plan** remains available for a single request.
-
-<details>
-<summary><strong>Explore all 27 MCP tools</strong></summary>
-
-Guardian controls which tools each workflow can use. The reviewer can request read-only tools for the selected file. Only the app can authorize a file change.
-
-### Security and code quality
-
-| Tool | Purpose |
-| --- | --- |
-| `check_content` | Inspect a proposed web file in memory before writing. |
-| `check_secrets` | Flag exposed credentials, including split tokens and explicit Base64 decoding. |
-| `check_injection` | Detect SQL and command injection patterns. |
-| `check_xss` | Flag potentially unsafe HTML rendering. |
-| `check_paths` | Identify unsafe filesystem access patterns. |
-| `check_network` | Flag insecure network usage. |
-| `check_dependencies` | Match dependency versions against known advisories. |
-| `check_error_handling` | Flag potential exception handling problems. |
-| `check_dead_code` | Identify potentially unused code. |
-| `check_complexity` | Flag complex control flow. |
-| `check_duplication` | Find repeated code. |
-| `check_css` | Identify repeated CSS class selectors. |
-| `check_hygiene` | Find formatting issues such as trailing whitespace. |
-
-### Repository intelligence
-
-| Tool | Purpose |
-| --- | --- |
-| `prepare_review` | Refresh import relationships for JavaScript and TypeScript. |
-| `repository_graph` | Return the dependency graph from the prepared review. |
-
-### Git intelligence
-
-| Tool | Purpose |
-| --- | --- |
-| `get_diff` | Show working changes against HEAD or a commit diff. |
-| `get_file_history` | List recent commits affecting a file. |
-| `blame_lines` | Show line attribution, including uncommitted edits. |
-| `find_co_changed_files` | Find files changed together in the last 20 relevant commits. |
-| `get_commit_details` | Return the author, date, subject and files for a commit. |
-
-### Code review and readiness
-
-| Tool | Purpose |
-| --- | --- |
-| `read_excerpt` | Read a bounded, line-numbered source excerpt. |
-| `review_code` | Supply numbered source lines for review. |
-| `production_readiness` | Map confirmed finding severities to Ready, Needs work or Blocked. |
-
-### Human-approved remediation
-
-| Tool | Purpose |
-| --- | --- |
-| `propose_patch` | Preview a whitespace correction. |
-| `propose_replacement` | Preview a single-line replacement. |
-| `apply_patch` | Apply an approved edit after verifying file contents. |
-| `revert_patch` | Reverse an approved edit if the file still matches the patched version. |
-
-</details>
+The MCP server runs in a separate Node.js process. It gives the app tools to inspect code, read Git history, and verify patches. When you approve an edit, Guardian checks the Git revision and file contents again. If the file has changed, the patch is rejected.
 
 ## Evaluation
 
-| Development suite | Cases | Precision | Recall |
-| --- | ---: | ---: | ---: |
-| Generated JavaScript and TypeScript pairs | 776 | 100% | 100% |
+| Suite | Cases | Precision | Recall |
+|-------|-------:|----------:|-------:|
+| Generated JS/TS pairs | 776 | 100% | 100% |
 | Mozilla DOM rules | 190 | 75.0% | 87.6% |
 | Microsoft SDL and React | 46 | 69.2% | 40.9% |
 
-The generated cases test known patterns in JavaScript and TypeScript. On the Microsoft SDL and React suite, Guardian missed 13 of 22 positive examples. All three suites informed development, so these results cannot establish accuracy on unseen projects.
+On a local 10,000-file benchmark: median full snapshot **513 ms**, idle poll **63 ms**.
 
-On a local 10,000-file benchmark, the median snapshot took **513 ms** for a full read and **63 ms** for an idle poll. The idle poll read zero file contents. These timings exclude analysis and the polling interval.
+*Note: These suites informed development, so results cannot establish accuracy on unseen projects. Code Guardian flags issues for review — it is a dev-time companion, not a replacement for human code review.*
 
+## How to run
+
+**Review your own repository**
 ```sh
-npm test                     # Integration and regression tests
-npm run accuracy:synthetic   # Generated cases by language and rule
-npm run accuracy:mozilla     # Pinned public DOM examples
-npm run accuracy:external    # Microsoft SDL and React examples
-npm run benchmark            # Watcher performance
+npm ci
+npm start
+# Open http://127.0.0.1:4318
+# Choose a local Git folder or connect GitHub for a read-only snapshot
 ```
 
-[Evaluation methodology](docs/reference.md#interpreting-detection-and-performance-tests) · [Check coverage](docs/reference.md#what-the-checks-cover) · [Pre-commit gate](docs/reference.md#gate-before-you-commit) · [VS Code extension](extensions/vscode/README.md)
+**Pre-write hook (agent edits)**
+```sh
+echo '{"file":"view.js","content":"el.innerHTML = input;"}' | npm run --silent prewrite
+# Expected: {"verdict":"blocked","findings":[{"check":"xss","line":1}]}, exit code 1
+```
+
+## Privacy
+
+- Local-first: no AI key or GitHub account required
+- OpenRouter is opt-in; code excerpts/diffs can leave your machine
+- Credentials are redacted where possible, but redaction is not guaranteed
+
+## License
+
+ISC License. See [LICENSE](LICENSE).
+

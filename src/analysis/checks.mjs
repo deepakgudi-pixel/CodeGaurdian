@@ -33,6 +33,72 @@ const LARGE_BODY_NODES = new Set([
   'constructor_declaration'
 ]);
 
+/**
+ * A single static-analysis finding row.
+ * @typedef {number[]} FindingRow
+ * @property {number} 0 - 1-based line number
+ * @property {'low' | 'medium' | 'high'} 1 - Severity
+ * @property {string} 2 - Human-readable message
+ * @property {string} 3 - Remediation suggestion
+ */
+
+/**
+ * Result of resolving a value through the import/data-flow graph.
+ * @typedef {Object} GraphResolveResult
+ * @property {'literal' | 'sanitized' | 'input' | 'unknown' | 'parts' | 'array'} kind
+ * @property {string} [origin] - Taint origin description
+ * @property {boolean} [fromParam] - Whether value originated from a function parameter
+ * @property {boolean} [shell] - Whether value is shell-tainted
+ * @property {boolean} [urlHttp] - Whether value is an insecure URL
+ * @property {boolean} [sql] - Whether value contains SQL
+ * @property {boolean} [nonEmpty] - Whether literal is non-empty
+ * @property {string} [text] - Literal text value
+ * @property {GraphResolveResult[]} [items] - Array items when kind === 'array'
+ * @property {GraphResolveResult[]} [values] - Parts when kind === 'parts'
+ * @property {Map<string, GraphResolveResult>} [fields] - Object fields when kind === 'object'
+ * @property {string} [domain] - Sanitization domain (e.g. 'html', 'paths')
+ */
+
+/**
+ * Evaluation context passed to flow callbacks.
+ * @typedef {Object} EvalContext
+ * @property {Map<string, GraphResolveResult>} env - Variable bindings
+ * @property {(node: ImportedNode) => GraphResolveResult | null} eval - Evaluate a syntax node
+ */
+
+/**
+ * Tree-sitter syntax node (minimal shape used by checks).
+ * @typedef {Object} SyntaxNode
+ * @property {string} type - Node type
+ * @property {string} text - Source text
+ * @property {number} startPosition - { row, column }
+ * @property {number} endPosition - { row, column }
+ * @property {boolean} isMissing - Whether node is missing
+ * @property {boolean} hasError - Whether subtree contains parse errors
+ * @property {SyntaxNode[]} children - Child nodes
+ * @property {SyntaxNode[]} namedChildren - Named child nodes
+ * @property {SyntaxNode} parent - Parent node
+ * @property {SyntaxNode} [lastNamedChild] - Last named child
+ * @property {SyntaxNode[]} descendantsOfType - (types) => matching descendants
+ * @property {SyntaxNode | null} childForFieldName - (name) => child node
+ * @property {number} namedChildCount - Count of named children
+ * @property {SyntaxNode} namedChild - (index) => named child
+ * @property {number} startIndex - Byte offset
+ * @property {number} endIndex - Byte offset
+ */
+
+/**
+ * Check plugin shape exposed as `check_*` MCP tools.
+ * @typedef {Object} CheckPlugin
+ * @property {(file: string, source: string, opts?: { graph?: ModuleGraph, denyPackages?: string[], htmlPolicy?: Object }) => Promise<FindingRow[]>} run
+ */
+
+/**
+ * Parse source text with Tree-sitter WASM for a supported web language.
+ * @param {string} lang - Language name (javascript, typescript, tsx, html, css)
+ * @param {string} source - Source code text
+ * @returns {Promise<import('web-tree-sitter').Tree>} Tree-sitter tree
+ */
 export async function parse(lang, source) {
   if (!Object.values(grammars).includes(lang)) throw Error('Unsupported web grammar');
   if (!parsers.has(lang)) {
@@ -56,6 +122,10 @@ async function safeParse(lang, source) {
 /**
  * Parse supported languages with Tree-sitter WASM to flag syntax errors,
  * missing nodes, and overly long functions/control blocks.
+ *
+ * @param {string} file - File path (extension determines language)
+ * @param {string} source - Source code text
+ * @returns {Promise<FindingRow[]>} Syntax findings (max 20)
  */
 export async function syntax(file, source) {
   const lang = grammars[file.split('.').pop().toLowerCase()];
@@ -148,6 +218,15 @@ function isRealSecretValue(raw, { unquoted = false, minLen = 1 } = {}) {
   return !isEnvReference(trimmed) && !isPlaceholder(trimmed);
 }
 
+/**
+ * Test a single line for hard-coded secrets.
+ *
+ * @param {string} line - Source line to scan
+ * @param {Object} [opts]
+ * @param {boolean} [opts.allowUnquoted] - Allow unquoted key/value detection
+ * @param {boolean} [opts.skipKeyValues] - Skip key=value pattern matching
+ * @returns {boolean} True if a likely secret is present
+ */
 export function hasSecretLine(line, { allowUnquoted = false, skipKeyValues = false } = {}) {
   if (!line || (allowUnquoted && /^\s*#/.test(line))) return false;
   if (SECRET_TOKEN_RE.test(line)) return true;
@@ -178,6 +257,10 @@ export function hasSecretLine(line, { allowUnquoted = false, skipKeyValues = fal
   return false;
 }
 
+/**
+ * Secret-check plugin shape used by the `check_secrets` MCP tool.
+ * @type {{ test: (line: string) => boolean }}
+ */
 export const secret = { test: line => hasSecretLine(line, { allowUnquoted: true }) };
 
 const rule = (pattern, severity, message, fix, fileFilter) => ({
@@ -288,6 +371,14 @@ function calledMember(node) {
   return node;
 }
 
+/**
+ * Extract module bindings, exports, and imports from a source file.
+ *
+ * @param {string} file - File path
+ * @param {string} source - Source code text
+ * @param {Object} [htmlPolicy] - HTML sanitizer policy
+ * @returns {Promise<{ bindings: Map<string, any>, exports: Set<string>, imports: any[] }>}
+ */
 export async function moduleInfo(file, source, htmlPolicy = {}) {
   const lang = grammars[file.split('.').pop().toLowerCase()];
   const tree = await safeParse(lang, source);
@@ -310,6 +401,18 @@ function deduplicate(rows) {
   }).sort((a, b) => a[0] - b[0]);
 }
 
+/**
+ * Detect XSS / dangerous HTML sinks (innerHTML, dangerouslySetInnerHTML, etc.)
+ * using Tree-sitter AST and data-flow tracking.
+ *
+ * @param {string} file - File path
+ * @param {string} source - Source code text
+ * @param {Object} [opts]
+ * @param {ModuleGraph} [opts.graph] - Module import graph
+ * @param {number} [opts.offset] - Line offset for inline HTML
+ * @param {Object} [opts.htmlPolicy] - HTML sanitizer policy
+ * @returns {Promise<FindingRow[]>} XSS findings
+ */
 async function domFindings(file, source, { graph = new ModuleGraph(), offset = 0, htmlPolicy = {} } = {}) {
   const lang = grammars[file.split('.').pop().toLowerCase()];
 
@@ -524,6 +627,15 @@ function isPathJoinCall(fn, ctx, lang) {
 
 const isPathTainted = r => Boolean(r && (r.kind === 'input' || (r.kind === 'unknown' && r.fromParam)));
 
+/**
+ * Detect unsafe filesystem access using request data as file paths.
+ *
+ * @param {string} file - File path
+ * @param {string} source - Source code text
+ * @param {Object} [opts]
+ * @param {ModuleGraph} [opts.graph] - Module import graph
+ * @returns {Promise<FindingRow[]>} Path traversal findings
+ */
 async function pathFindings(file, source, { graph = new ModuleGraph() } = {}) {
   const rawLang = grammars[file.split('.').pop().toLowerCase()];
   if (!['javascript', 'tsx', 'typescript'].includes(rawLang)) return directPath.run(file, source);
@@ -741,6 +853,15 @@ function isShellArg(argNode, evalExpr, graph, file, scopedInfo) {
   return Boolean(r?.shell);
 }
 
+/**
+ * Detect SQL injection, command injection, and unsafe dynamic execution.
+ *
+ * @param {string} file - File path
+ * @param {string} source - Source code text
+ * @param {Object} [opts]
+ * @param {ModuleGraph} [opts.graph] - Module import graph
+ * @returns {Promise<FindingRow[]>} Injection findings
+ */
 async function injectionFindings(file, source, { graph = new ModuleGraph() } = {}) {
   const rawLang = grammars[file.split('.').pop().toLowerCase()];
   if (!['javascript', 'tsx', 'typescript'].includes(rawLang)) return fallbackInjection.run(file, source);
@@ -954,6 +1075,13 @@ function hiddenCredential(node) {
   return Boolean(text && hasSecretLine(text, { skipKeyValues: true }));
 }
 
+/**
+ * Scan a file for hard-coded credentials (secrets, tokens, keys, DB URLs).
+ *
+ * @param {string} file - File path
+ * @param {string} source - Source code text
+ * @returns {Promise<FindingRow[]>} Secret findings
+ */
 async function secretFindings(file, source) {
   const lines = source.split('\n');
   const rawLang = grammars[file.split('.').pop().toLowerCase()];
@@ -1050,6 +1178,13 @@ async function secretFindings(file, source) {
   }
 }
 
+/**
+ * Detect insecure network transport (cleartext HTTP, disabled TLS verification).
+ *
+ * @param {string} file - File path
+ * @param {string} source - Source code text
+ * @returns {Promise<FindingRow[]>} Network findings
+ */
 async function networkFindings(file, source) {
   if (!/(?:https?:|ws:\/\/|ftp:\/\/|HTTPConnection|ftplib\.FTP|telnetlib|ListenAndServe|verify\s*=|rejectUnauthorized|InsecureSkipVerify|cert_reqs|NODE_TLS_REJECT_UNAUTHORIZED)/i.test(source)) return [];
   const lang = grammars[file.split('.').pop().toLowerCase()];
@@ -1127,6 +1262,9 @@ async function networkFindings(file, source) {
 
 /**
  * Declarative check plugins automatically exposed as `check_*` MCP tools.
+ * Keys are check names: secrets, injection, xss, error_handling, paths, network,
+ * dead_code, dependencies, css, complexity, duplication, hygiene.
+ * @type {Record<string, CheckPlugin>}
  */
 export const plugins = {
   secrets: { run: secretFindings },

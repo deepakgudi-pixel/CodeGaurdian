@@ -16,6 +16,58 @@ const fileSchema = z.string().min(1);
 const lineSchema = z.number().int().positive();
 const commitSchema = z.string().regex(/^[a-f\d]{7,40}$/i);
 
+/**
+ * Result returned by every MCP tool: a single text content block.
+ * @typedef {Object} McpContentBlock
+ * @property {'text'} type
+ * @property {string} text - JSON-serialized tool result
+ */
+
+/**
+ * @typedef {Object} McpToolResult
+ * @property {McpContentBlock[]} content
+ */
+
+/**
+ * Schema for mutation tools (apply_patch / revert_patch).
+ * @typedef {Object} MutateSchema
+ * @property {string} file - File path relative to repo root
+ * @property {number} line - 1-based line number
+ * @property {string} before - SHA-256 digest of original file
+ * @property {string} after - SHA-256 digest of expected patched file
+ * @property {string} approval - HMAC-SHA256 authorization token
+ * @property {string} [suffix] - Whitespace-only suffix for apply_patch
+ * @property {string} [original] - Original line text (apply/revert)
+ * @property {string} [replacement] - Replacement line text (apply)
+ */
+
+/**
+ * A static check finding row produced by a plugin.
+ * @typedef {number[]} FindingRow - [line, severity, message, suggestion]
+ */
+
+/**
+ * Registered check plugin shape.
+ * @typedef {Object} CheckPlugin
+ * @property {(file: string, source: string, opts?: Object) => Promise<FindingRow[]>} run
+ */
+
+/**
+ * Policy configuration loaded from disk.
+ * @typedef {Object} PolicyConfig
+ * @property {{ functions?: string[], tags?: string[] }} [htmlPolicy]
+ * @property {Record<string, 'low' | 'medium' | 'high'>} [severity]
+ * @property {string[]} [denyPackages]
+ */
+
+/**
+ * Register an MCP tool with a JSON-serializing handler wrapper.
+ * @param {string} name - Tool name
+ * @param {string} description - Human-readable description
+ * @param {z.ZodTypeAny} schema - Zod argument schema
+ * @param {(args: any) => Promise<any>} handler - Tool implementation
+ * @returns {void}
+ */
 function registerTool(name, description, schema, handler) {
   server.tool(name, description, schema, async (args) => ({
     content: [{ type: 'text', text: JSON.stringify(await handler(args)) }]

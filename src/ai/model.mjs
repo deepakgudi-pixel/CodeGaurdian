@@ -5,8 +5,22 @@ export const isAiEnabled = enabled;
 export const aiEnabled = isAiEnabled();
 
 /**
+ * A single normalized AI finding.
+ * @typedef {Object} AiFinding
+ * @property {string} file - File path
+ * @property {number} line - 1-based line number
+ * @property {number} endLine - 1-based end line (defaults to line)
+ * @property {string} check - Always 'model' for AI findings
+ * @property {'low' | 'medium' | 'high'} severity
+ * @property {string} message - Redacted human-readable message
+ * @property {string} suggestion - Redacted remediation suggestion
+ */
+
+/**
  * Redact lines matching credential heuristics before sending source excerpts
  * or tool output to external LLM providers.
+ * @param {unknown} value - Raw text to scrub
+ * @returns {string} Text with sensitive lines replaced by '[REDACTED LINE]'
  */
 export function scrub(value) {
   return String(value)
@@ -20,6 +34,12 @@ export function scrub(value) {
     .join('\n');
 }
 
+/**
+ * Parse a model response, tolerating markdown fences and trailing text.
+ * @param {string} text - Raw model response text
+ * @param {any} [fallback] - Value returned if parsing fails
+ * @returns {any} Parsed JSON value, or fallback if provided
+ */
 export function extractJson(text, fallback) {
   const cleaned = String(text || '')
     .replace(/^\s*```(?:json)?\s*/i, '')
@@ -38,6 +58,7 @@ export function extractJson(text, fallback) {
   }
 }
 
+/** @param {Response} response - HTTP response from the model provider */
 async function readErrorDetail(response) {
   try {
     const body = await response.json();
@@ -48,6 +69,14 @@ async function readErrorDetail(response) {
   }
 }
 
+/** @typedef {{ line: number, severity: 'low' | 'medium' | 'high', message: string, suggestion: string }} RawAiFinding */
+
+/**
+ * Normalize and clamp raw model findings into a safe AiFinding array.
+ * @param {any} parsed - Raw parsed model output
+ * @param {string} file - File path to tag findings with
+ * @returns {AiFinding[]} Up to 5 validated findings
+ */
 function normalizeFindings(parsed, file) {
   if (!Array.isArray(parsed)) return [];
   return parsed
@@ -72,9 +101,37 @@ function normalizeFindings(parsed, file) {
 }
 
 /**
+ * MCP tool used by the reviewer for read-only repository inspection.
+ * @typedef {Object} McpTool
+ * @property {string} name - Tool name
+ * @property {string} description - Human-readable description
+ * @property {Object} inputSchema - JSON Schema for tool arguments
+ */
+
+/**
+ * A single tool-call invocation from the model.
+ * @typedef {Object} ModelToolCall
+ * @property {string} id - Tool call ID
+ * @property {{ name: string, arguments: string }} function - Called function
+ */
+
+/**
+ * Abort signal for cancelling in-flight model requests.
+ * @typedef {Object} AbortSignal
+ * @property {boolean} aborted
+ */
+
+/**
  * Run bounded read-only AI review (up to 5 tool turns) using OpenRouter.
  * Falls back to a single-turn scrubbed excerpt review if a routed free model
  * rejects tool-calling parameters.
+ *
+ * @param {string} file - File path under review
+ * @param {McpTool[]} tools - Available MCP tools
+ * @param {(name: string, args: Object) => Promise<any>} call - MCP tool dispatcher
+ * @param {string} [key] - OpenRouter API key (defaults to active provider key)
+ * @param {AbortSignal} [signal] - Abort signal for cancellation
+ * @returns {Promise<AiFinding[]>} Up to 5 validated findings
  */
 export async function modelReview(
   file,
@@ -83,6 +140,7 @@ export async function modelReview(
   key = activeProviderKey(),
   signal
 ) {
+  /** @type {McpTool[]} */
   const allowed = tools.filter(
     (t) => ['review_code', 'get_diff'].includes(t.name) || (t.name.startsWith('check_') && t.name !== 'check_content')
   );
@@ -131,8 +189,10 @@ export async function modelReview(
         throw Error('Unsupported model tool');
       }
 
-      let result = await call(toolCall.function.name, { file });
-      if (toolCall.function.name === 'review_code') {
+      /** @type {ModelToolCall} */
+      const tc = toolCall;
+      let result = await call(tc.function.name, { file });
+      if (tc.function.name === 'review_code') {
         result = result.map(([lineNum, lineText]) => `${lineNum} ${lineText}`).join('\n');
       } else if (typeof result !== 'string') {
         result = JSON.stringify(result);
@@ -140,7 +200,7 @@ export async function modelReview(
 
       messages.push({
         role: 'tool',
-        tool_call_id: toolCall.id,
+        tool_call_id: tc.id,
         content: scrub(result).slice(0, 16000)
       });
     }
@@ -149,6 +209,14 @@ export async function modelReview(
   throw Error('Model tool budget reached');
 }
 
+/**
+ * Single-turn fallback review used when tool calling is unavailable.
+ * @param {string} file - File path under review
+ * @param {(name: string, args: Object) => Promise<any>} call - MCP tool dispatcher
+ * @param {string} key - OpenRouter API key
+ * @param {AbortSignal} [signal] - Abort signal for cancellation
+ * @returns {Promise<AiFinding[]>} Up to 5 validated findings
+ */
 async function singleShotReview(file, call, key, signal) {
   const lines = await call('review_code', { file });
   const excerpt = lines.map(([lineNum, text]) => `${lineNum} ${scrub(text)}`).join('\n').slice(0, 16000);
@@ -174,7 +242,21 @@ async function singleShotReview(file, call, key, signal) {
   return normalizeFindings(extractJson(content, []), file);
 }
 
-/** Propose a single-line replacement fix within a bounded 7-line context window. */
+/**
+ * AI finding produced by the model, before fixing.
+ * @typedef {Object} Finding
+ * @property {string} file - File path
+ * @property {number} line - 1-based line number
+ * @property {string} message - Finding message
+ */
+
+/**
+ * Propose a single-line replacement fix within a bounded 7-line context window.
+ * @param {Finding} finding - The finding to fix
+ * @param {(name: string, args: Object) => Promise<any>} call - MCP tool dispatcher
+ * @param {string} [sessionKey] - Optional per-session API key
+ * @returns {Promise<string>} The proposed replacement source line
+ */
 export async function modelFix(finding, call, sessionKey) {
   if (!isAiEnabled() && !sessionKey) throw Error('External review disabled');
   const key = sessionKey || activeProviderKey();
