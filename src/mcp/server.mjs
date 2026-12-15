@@ -81,7 +81,9 @@ registerTool('check_content', 'Review proposed web file content without writing 
   file: fileSchema, content: z.string()
 }, async args => {
   try { return await checkContent(args, policy); }
-  catch { throw Error('Cannot review proposed content'); }
+  catch (err) {
+    throw Error(`check_content failed: ${err instanceof Error ? err.message : String(err)}`);
+  }
 });
 
 // Only static summaries cross file boundaries. The model cannot request this tool.
@@ -271,7 +273,9 @@ registerTool(
   { file: fileSchema, line: lineSchema },
   ({ file, line }) => {
     const { src, next, diff } = buildWhitespaceFix(file, line);
-    const suffix = src.split('\n')[line - 1].match(/[ \t]+(?=\r?$)/)[0];
+    const lineText = src.split('\n')[line - 1];
+    const suffixMatch = lineText.match(/[ \t]+(?=\r?$)/);
+    const suffix = suffixMatch ? suffixMatch[0] : '';
     return {
       file,
       line,
@@ -300,7 +304,6 @@ function buildLineReplacement(file, line, replacement) {
   }
 
   if (original.endsWith('\r')) replacement += '\r';
-  if (original === replacement) throw Error('Unchanged replacement');
   lines[line - 1] = replacement;
   return {
     src,
@@ -336,14 +339,15 @@ for (const mode of ['apply', 'revert']) {
     mutateSchema,
     ({ file, line, before, after, approval, suffix, original: oldLine, replacement }) => {
       const approvalKey = process.env.GUARDIAN_APPROVAL;
-      const expectedHmac = approvalKey
-        ? crypto
-            .createHmac('sha256', approvalKey)
-            .update(JSON.stringify([mode, file, line, before, after]))
-            .digest('hex')
-        : '';
+      if (!approvalKey) {
+        throw Error('GUARDIAN_APPROVAL environment variable is required for patch operations');
+      }
+      const expectedHmac = crypto
+        .createHmac('sha256', approvalKey)
+        .update(JSON.stringify([mode, file, line, before, after]))
+        .digest('hex');
 
-      if (!approvalKey || approval !== expectedHmac) {
+      if (approval !== expectedHmac) {
         throw Error('Approval required');
       }
 

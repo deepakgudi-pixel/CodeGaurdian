@@ -19,6 +19,11 @@ export const aiEnabled = isAiEnabled();
 /**
  * Redact lines matching credential heuristics before sending source excerpts
  * or tool output to external LLM providers.
+ *
+ * This is heuristic-based redaction, not a cryptographic guarantee. Obfuscated,
+ * split, or encoded credentials may slip through. Always treat model inputs as
+ * potentially containing secrets and review provider logs accordingly.
+ *
  * @param {unknown} value - Raw text to scrub
  * @returns {string} Text with sensitive lines replaced by '[REDACTED LINE]'
  */
@@ -27,7 +32,7 @@ export function scrub(value) {
     .split('\n')
     .map((line) =>
       secret.test(line) ||
-      /authorization|bearer\s|private key|credential|(?:^|\s)[A-Za-z0-9_+/=-]{32,}/i.test(line)
+      /authorization|bearer\s|private key|credential|(?:^|\s)[A-Za-z0-9_+/=-]{32,}|sk_live|rk_live|sk-|gh[pousr]_|AKIA|AIza|xox[baprs]|glpat-/i.test(line)
         ? '[REDACTED LINE]'
         : line
     )
@@ -48,10 +53,15 @@ export function extractJson(text, fallback) {
   try {
     return JSON.parse(cleaned);
   } catch {
+    // Fallback: locate the outermost balanced JSON array or object.
     const start = cleaned.search(/[\[{]/);
     const end = Math.max(cleaned.lastIndexOf(']'), cleaned.lastIndexOf('}'));
     if (start >= 0 && end > start) {
-      return JSON.parse(cleaned.slice(start, end + 1));
+      try {
+        return JSON.parse(cleaned.slice(start, end + 1));
+      } catch {
+        // Not valid JSON even within the slice.
+      }
     }
     if (fallback !== undefined) return fallback;
     throw Error('Model returned invalid JSON');
@@ -85,6 +95,7 @@ function normalizeFindings(parsed, file) {
       (f) =>
         Number.isInteger(f.line) &&
         f.line > 0 &&
+        f.line <= 100000 &&
         ['low', 'medium', 'high'].includes(f.severity) &&
         typeof f.message === 'string' &&
         typeof f.suggestion === 'string'
@@ -210,7 +221,10 @@ export async function modelReview(
 }
 
 /**
- * Single-turn fallback review used when tool calling is unavailable.
+ * Single-turn fallback review used only when a free/OpenRouter model rejects
+ * tool-calling parameters on the first turn (HTTP 400/404/422).
+ * This path is untested when using capable models that support tool calling.
+ *
  * @param {string} file - File path under review
  * @param {(name: string, args: Object) => Promise<any>} call - MCP tool dispatcher
  * @param {string} key - OpenRouter API key

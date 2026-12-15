@@ -21,6 +21,20 @@ const grammars = {
   css: 'css'
 };
 
+/**
+ * Resolve the Tree-sitter language for a file path.
+ * Handles dotfiles (e.g. .eslintrc) and multi-dot extensions (e.g. config.min.js).
+ * @param {string} file - File path
+ * @returns {string | undefined} Tree-sitter language name, or undefined if unsupported
+ */
+function getLanguage(file) {
+  const parts = file.split('.');
+  // No extension, or dotfile without extension (e.g. .eslintrc, Dockerfile)
+  if (parts.length <= 1 || (parts.length === 2 && parts[0] === '')) return undefined;
+  const ext = parts.pop().toLowerCase();
+  return grammars[ext];
+}
+
 const parsers = new Map();
 const LARGE_BODY_NODES = new Set([
   'while_statement',
@@ -32,6 +46,18 @@ const LARGE_BODY_NODES = new Set([
   'function_item',
   'constructor_declaration'
 ]);
+
+// Shared module graph instance used when callers don't supply one.
+// Prevents O(n²) rebuilds when scanning many files in the same process.
+const sharedGraph = new ModuleGraph();
+
+// Named constants replacing magic numbers throughout this module.
+const MAX_FINDINGS_PER_SCAN = 20;
+const LARGE_BODY_THRESHOLD_ROWS = 80;
+const MAX_CONSTANT_FOLD_DEPTH = 12;
+const MAX_INERT_LITERAL_DEPTH = 8;
+const MAX_GRAPH_RESOLVE_REMAINING = 512;
+const MAX_SECRET_LINE_CHARS = 4096;
 
 /**
  * A single static-analysis finding row.
@@ -114,7 +140,11 @@ export async function parse(lang, source) {
 async function safeParse(lang, source) {
   try {
     return await parse(lang, source);
-  } catch {
+  } catch (err) {
+    console.error(
+      `[code-guardian] Tree-sitter parse failed for language "${lang}":`,
+      err instanceof Error ? err.message : String(err)
+    );
     return null;
   }
 }
@@ -128,7 +158,7 @@ async function safeParse(lang, source) {
  * @returns {Promise<FindingRow[]>} Syntax findings (max 20)
  */
 export async function syntax(file, source) {
-  const lang = grammars[file.split('.').pop().toLowerCase()];
+  const lang = getLanguage(file);
   if (typeof lang !== 'string') return [];
 
   const tree = await safeParse(lang, source);
@@ -137,7 +167,7 @@ export async function syntax(file, source) {
     const findings = [];
     const stack = [tree.rootNode];
 
-    while (stack.length && findings.length < 20) {
+    while (stack.length && findings.length < MAX_FINDINGS_PER_SCAN) {
       const node = stack.pop();
       if (node.type === 'ERROR' || node.isMissing()) {
         findings.push([
@@ -151,7 +181,7 @@ export async function syntax(file, source) {
 
       if (
         LARGE_BODY_NODES.has(node.type) &&
-        node.endPosition.row - node.startPosition.row > 80
+        node.endPosition.row - node.startPosition.row > LARGE_BODY_THRESHOLD_ROWS
       ) {
         findings.push([
           node.startPosition.row + 1,
@@ -297,7 +327,7 @@ function unwrapTs(node, depth = 0) {
 
 // Fold a small, bounded set of literal operations in JavaScript and TypeScript.
 function constantText(node, depth = 0) {
-  if (!node || depth > 12 || node.hasError()) return;
+  if (!node || depth > MAX_CONSTANT_FOLD_DEPTH || node.hasError()) return;
   if (['number', 'integer', 'float', 'int_literal', 'float_literal', 'true', 'false', 'null', 'none', 'nil'].includes(node.type)) {
     return node.text;
   }
@@ -339,7 +369,7 @@ function inertText(text) {
 }
 
 function inertLiteral(node, depth = 0) {
-  if (!node || depth > 8 || node.hasError()) return false;
+  if (!node || depth > MAX_INERT_LITERAL_DEPTH || node.hasError()) return false;
   if (node.type === 'ternary_expression') {
     return inertLiteral(node.childForFieldName('consequence'), depth + 1) &&
       inertLiteral(node.childForFieldName('alternative'), depth + 1);
@@ -380,7 +410,7 @@ function calledMember(node) {
  * @returns {Promise<{ bindings: Map<string, any>, exports: Set<string>, imports: any[] }>}
  */
 export async function moduleInfo(file, source, htmlPolicy = {}) {
-  const lang = grammars[file.split('.').pop().toLowerCase()];
+  const lang = getLanguage(file);
   const tree = await safeParse(lang, source);
   if (!tree) return { bindings: new Map(), exports: new Set(), imports: [] };
   try {
@@ -394,6 +424,7 @@ export async function moduleInfo(file, source, htmlPolicy = {}) {
 function deduplicate(rows) {
   const seen = new Set();
   return rows.filter(row => {
+    if (!Array.isArray(row) || row.length < 3) return false;
     const key = `${row[0]}:${row[1]}:${row[2]}`;
     if (seen.has(key)) return false;
     seen.add(key);
@@ -413,10 +444,10 @@ function deduplicate(rows) {
  * @param {Object} [opts.htmlPolicy] - HTML sanitizer policy
  * @returns {Promise<FindingRow[]>} XSS findings
  */
-async function domFindings(file, source, { graph = new ModuleGraph(), offset = 0, htmlPolicy = {} } = {}) {
-  const lang = grammars[file.split('.').pop().toLowerCase()];
+async function domFindings(file, source, { graph = sharedGraph, offset = 0, htmlPolicy = {} } = {}) {
+  const lang = getLanguage(file);
 
-  if (!['javascript', 'typescript', 'tsx', 'html'].includes(lang)) return [];
+  if (!lang || !['javascript', 'typescript', 'tsx', 'html'].includes(lang)) return [];
   if (!/innerHTML|outerHTML|insertAdjacentHTML|dangerouslySetInnerHTML|write|HTMLUnsafe|createContextualFragment|<script|\.\s*send\s*\(/i.test(source)) return [];
 
   const tree = await safeParse(lang, source);
@@ -436,7 +467,7 @@ async function domFindings(file, source, { graph = new ModuleGraph(), offset = 0
         if (trusted?.includes(fn) && !ctx.env.has(root) && !info.ambiguous.has(root)) return;
       }
       const scopedInfo = { ...info, bindings: ctx.env };
-      const result = graph.resolve(file, scopedInfo, val, 0, { remaining: 512 }, 'html', htmlPolicy);
+      const result = graph.resolve(file, scopedInfo, val, 0, { remaining: MAX_GRAPH_RESOLVE_REMAINING }, 'html', htmlPolicy);
       if (result.kind === 'literal' || (result.kind === 'sanitized' && (!result.domain || result.domain === 'html'))) return;
       if (result.origin) message += ' from ' + result.origin;
     }
@@ -529,7 +560,7 @@ async function domFindings(file, source, { graph = new ModuleGraph(), offset = 0
             if (params?.type === 'template_string') flag(fn, params, ctx);
             else if (args.length >= 2) flag(fn, args[1], ctx);
             else if (args[0]?.type === 'spread_element') {
-              const spreadVal = graph.resolve(file, { ...info, bindings: ctx.env }, ctx.eval(args[0].namedChild(0)), 0, { remaining: 512 }, 'html', htmlPolicy);
+              const spreadVal = graph.resolve(file, { ...info, bindings: ctx.env }, ctx.eval(args[0].namedChild(0)), 0, { remaining: MAX_GRAPH_RESOLVE_REMAINING }, 'html', htmlPolicy);
               if (spreadVal?.kind === 'array' && spreadVal.items.length >= 2) {
                 flag(fn, null, ctx, spreadVal.items[1]);
               } else {
@@ -542,7 +573,7 @@ async function domFindings(file, source, { graph = new ModuleGraph(), offset = 0
             const unsafeArgs = args.filter(arg => !inertLiteral(arg));
             if (unsafeArgs.length) {
               const firstUnsafe = unsafeArgs.find(arg => {
-                const res = graph.resolve(file, { ...info, bindings: ctx.env }, ctx.eval(arg), 0, { remaining: 512 }, 'html', htmlPolicy);
+                const res = graph.resolve(file, { ...info, bindings: ctx.env }, ctx.eval(arg), 0, { remaining: MAX_GRAPH_RESOLVE_REMAINING }, 'html', htmlPolicy);
                 return res.kind !== 'literal' && !(res.kind === 'sanitized' && (!res.domain || res.domain === 'html'));
               });
               if (firstUnsafe) flag(fn, firstUnsafe, ctx);
@@ -636,9 +667,9 @@ const isPathTainted = r => Boolean(r && (r.kind === 'input' || (r.kind === 'unkn
  * @param {ModuleGraph} [opts.graph] - Module import graph
  * @returns {Promise<FindingRow[]>} Path traversal findings
  */
-async function pathFindings(file, source, { graph = new ModuleGraph() } = {}) {
-  const rawLang = grammars[file.split('.').pop().toLowerCase()];
-  if (!['javascript', 'tsx', 'typescript'].includes(rawLang)) return directPath.run(file, source);
+async function pathFindings(file, source, { graph = sharedGraph } = {}) {
+  const rawLang = getLanguage(file);
+  if (!rawLang || !['javascript', 'tsx', 'typescript'].includes(rawLang)) return directPath.run(file, source);
   if (!/\b(?:open|openSync|readFile|readFileSync|createReadStream|createWriteStream|writeFile|writeFileSync|appendFile|appendFileSync|unlink|unlinkSync|rm|rmSync|readdir|readdirSync|exists|existsSync|stat|statSync|lstat|lstatSync|access|accessSync|mkdir|mkdirSync|rmdir|rmdirSync|rename|renameSync|copyFile|copyFileSync|chmod|chmodSync|chown|chownSync|realpath|realpathSync|truncate|truncateSync|mkdtemp|mkdtempSync|sendFile|sendfile|download|Open|ReadFile|OpenFile|Create|read_text|read_bytes|write_text|write_bytes|send_file|join|resolve)\b/.test(source)) {
     return [];
   }
@@ -673,7 +704,7 @@ async function pathFindings(file, source, { graph = new ModuleGraph() } = {}) {
           let taintedArg = null;
           for (let i = 0; i < args.length; i++) {
             const valNode = args[i];
-            const res = graph.resolve(file, scopedInfo, ctx.eval(valNode), 0, { remaining: 512 }, 'paths');
+            const res = graph.resolve(file, scopedInfo, ctx.eval(valNode), 0, { remaining: MAX_GRAPH_RESOLVE_REMAINING }, 'paths');
             if (res.kind === 'input' || (res.fromParam && (i > 0 || args.length === 1 || /\bresolve$/.test(fnText)))) {
               taintedArg = res;
               break;
@@ -704,7 +735,7 @@ async function pathFindings(file, source, { graph = new ModuleGraph() } = {}) {
         if (!pathArg) return;
         const rawPathIdent = unwrapTs(pathArg);
         if (rawPathIdent?.type === 'identifier') sunkVars.add(rawPathIdent.text);
-        const resolved = graph.resolve(file, { ...info, bindings: ctx.env }, ctx.eval(pathArg), 0, { remaining: 512 }, 'paths');
+        const resolved = graph.resolve(file, { ...info, bindings: ctx.env }, ctx.eval(pathArg), 0, { remaining: MAX_GRAPH_RESOLVE_REMAINING }, 'paths');
         if (resolved.kind === 'literal' || resolved.kind === 'sanitized') return;
         if (!isPathTainted(resolved) && !resolved.origin && !DIRECT_PATH_SOURCE.test(pathArg.text)) return;
         sinkTriggeredLines.add(resolved.origin || '');
@@ -766,7 +797,7 @@ const hasNonSafePart = (val, graph, file, scopedInfo, depth = 0) => {
   if (val.kind === 'literal' || val.kind === 'sanitized') return false;
   if (val.kind === 'parts') return val.values?.some(v => hasNonSafePart(v, graph, file, scopedInfo, depth + 1));
   if (val.kind === 'array') return val.items?.some(it => hasNonSafePart(it, graph, file, scopedInfo, depth + 1));
-  const res = graph.resolve(file, scopedInfo, val, 0, { remaining: 512 });
+  const res = graph.resolve(file, scopedInfo, val, 0, { remaining: MAX_GRAPH_RESOLVE_REMAINING });
   if (res.kind === 'array') return res.items?.some(it => hasNonSafePart(it, graph, file, scopedInfo, depth + 1));
   return res.kind !== 'literal' && res.kind !== 'sanitized';
 };
@@ -782,7 +813,7 @@ function sqlHasUnsafeInterpolation(node, lang, ctx, graph, file, info) {
     const leftVal = leftNode ? ctx.eval(leftNode) : null;
     if (!hasSqlTag(leftVal) && !SQL_PATTERN.test(node.text)) return false;
     if (!rightNode) return false;
-    const r = graph.resolve(file, { ...info, bindings: ctx.env }, ctx.eval(rightNode), 0, { remaining: 512 });
+    const r = graph.resolve(file, { ...info, bindings: ctx.env }, ctx.eval(rightNode), 0, { remaining: MAX_GRAPH_RESOLVE_REMAINING });
     return r.kind !== 'literal' && r.kind !== 'sanitized';
   }
   const isJsConcat = lang === 'js' && node.type === 'call_expression' &&
@@ -794,7 +825,7 @@ function sqlHasUnsafeInterpolation(node, lang, ctx, graph, file, info) {
     if (!hasSqlTag(objVal) && !SQL_PATTERN.test(node.text)) return false;
     const args = node.childForFieldName('arguments')?.namedChildren || [];
     return args.some(a => {
-      const r = graph.resolve(file, { ...info, bindings: ctx.env }, ctx.eval(a), 0, { remaining: 512 });
+      const r = graph.resolve(file, { ...info, bindings: ctx.env }, ctx.eval(a), 0, { remaining: MAX_GRAPH_RESOLVE_REMAINING });
       return r.kind !== 'literal' && r.kind !== 'sanitized';
     });
   }
@@ -803,7 +834,7 @@ function sqlHasUnsafeInterpolation(node, lang, ctx, graph, file, info) {
   if (isJsFormat) {
     const args = node.childForFieldName('arguments')?.namedChildren.slice(1) || [];
     return args.some(a => {
-      const r = graph.resolve(file, { ...info, bindings: ctx.env }, ctx.eval(a), 0, { remaining: 512 });
+      const r = graph.resolve(file, { ...info, bindings: ctx.env }, ctx.eval(a), 0, { remaining: MAX_GRAPH_RESOLVE_REMAINING });
       return r.kind !== 'literal' && r.kind !== 'sanitized';
     });
   }
@@ -811,7 +842,7 @@ function sqlHasUnsafeInterpolation(node, lang, ctx, graph, file, info) {
     const subs = node.namedChildren.filter(c => c.type === 'template_substitution');
     if (!subs.length) return false;
     return subs.some(s => {
-      const r = graph.resolve(file, { ...info, bindings: ctx.env }, ctx.eval(s.namedChild(0)), 0, { remaining: 512 });
+      const r = graph.resolve(file, { ...info, bindings: ctx.env }, ctx.eval(s.namedChild(0)), 0, { remaining: MAX_GRAPH_RESOLVE_REMAINING });
       return r.kind !== 'literal' && r.kind !== 'sanitized';
     });
   }
@@ -819,7 +850,7 @@ function sqlHasUnsafeInterpolation(node, lang, ctx, graph, file, info) {
     const op = node.childForFieldName('operator')?.text;
     if (op !== '+') return false;
     const val = ctx.eval(node);
-    const resolved = graph.resolve(file, { ...info, bindings: ctx.env }, val, 0, { remaining: 512 });
+    const resolved = graph.resolve(file, { ...info, bindings: ctx.env }, val, 0, { remaining: MAX_GRAPH_RESOLVE_REMAINING });
     return resolved.kind !== 'literal' && resolved.kind !== 'sanitized';
   }
 
@@ -835,10 +866,10 @@ function isInterpUnsafeArgs(binNode, listNodesOrValues, evalFn, graph, file, sco
   if (!INTERP_BINS.has(binBase) || !listNodesOrValues.length) return false;
   const firstArgNode = listNodesOrValues[0];
   const firstTxt = isAst ? constantText(firstArgNode) : null;
-  const firstRes = graph.resolve(file, scopedInfo, isAst ? evalFn(firstArgNode) : firstArgNode, 0, { remaining: 512 });
+  const firstRes = graph.resolve(file, scopedInfo, isAst ? evalFn(firstArgNode) : firstArgNode, 0, { remaining: MAX_GRAPH_RESOLVE_REMAINING });
   if (firstRes.kind !== 'literal') return true;
   if (/^(?:-c|-e|--eval|-r)$/.test(firstTxt || '') && listNodesOrValues.length >= 2) {
-    const secondRes = graph.resolve(file, scopedInfo, isAst ? evalFn(listNodesOrValues[1]) : listNodesOrValues[1], 0, { remaining: 512 });
+    const secondRes = graph.resolve(file, scopedInfo, isAst ? evalFn(listNodesOrValues[1]) : listNodesOrValues[1], 0, { remaining: MAX_GRAPH_RESOLVE_REMAINING });
     return secondRes.kind !== 'literal';
   }
   return false;
@@ -849,7 +880,7 @@ function isShellArg(argNode, evalExpr, graph, file, scopedInfo) {
   if (txt && SHELL_BINS.has(txt)) return true;
   const v = evalExpr(argNode);
   if (v?.shell) return true;
-  const r = graph.resolve(file, scopedInfo, v, 0, { remaining: 512 });
+  const r = graph.resolve(file, scopedInfo, v, 0, { remaining: MAX_GRAPH_RESOLVE_REMAINING });
   return Boolean(r?.shell);
 }
 
@@ -862,9 +893,9 @@ function isShellArg(argNode, evalExpr, graph, file, scopedInfo) {
  * @param {ModuleGraph} [opts.graph] - Module import graph
  * @returns {Promise<FindingRow[]>} Injection findings
  */
-async function injectionFindings(file, source, { graph = new ModuleGraph() } = {}) {
-  const rawLang = grammars[file.split('.').pop().toLowerCase()];
-  if (!['javascript', 'tsx', 'typescript'].includes(rawLang)) return fallbackInjection.run(file, source);
+async function injectionFindings(file, source, { graph = sharedGraph } = {}) {
+  const rawLang = getLanguage(file);
+  if (!rawLang || !['javascript', 'tsx', 'typescript'].includes(rawLang)) return fallbackInjection.run(file, source);
   if (!/\b(?:eval|exec|execSync|spawn|spawnSync|execFile|execFileSync|runInNewContext|runInThisContext|runInContext|compileFunction|Script|Function|evaluate|setContent|addScriptTag|system|popen|posix_spawn|posix_spawnp|subprocess|yaml|load_all|unsafe_load|pickle|_pickle|cPickle|dill|shelve|Command|Cmd|syscall|StdinPipe|Printf|Fprintf|concat|format|RawSQL|extra|QueryOne|ExecOne|Where|WhereOr|SELECT|DELETE|UPDATE|INSERT|CREATE|ALTER|DROP)\b/i.test(source)) {
     return [];
   }
@@ -917,7 +948,7 @@ async function injectionFindings(file, source, { graph = new ModuleGraph() } = {
 
         if (flowLang === 'js' && node.type === 'new_expression' && /^(?:Function|vm\.Script|Script)$/.test(node.childForFieldName('constructor')?.text || '')) {
           const lastArg = node.childForFieldName('arguments')?.namedChildren.at(-1);
-          if (lastArg && graph.resolve(file, scopedInfo, ctx.eval(lastArg), 0, { remaining: 512 }).kind !== 'literal') {
+          if (lastArg && graph.resolve(file, scopedInfo, ctx.eval(lastArg), 0, { remaining: MAX_GRAPH_RESOLVE_REMAINING }).kind !== 'literal') {
             push(node.startPosition.row + 1);
           }
           return;
@@ -980,16 +1011,16 @@ async function injectionFindings(file, source, { graph = new ModuleGraph() } = {
             Boolean(bound && ['namespace', 'import'].includes(bound.kind) && /(?:^|node:)child_process$/.test(bound.from || ''));
 
           if (fnText === 'eval' || /^vm\.(?:runIn(?:New|This)Context|runInContext|compileFunction|Script)$/.test(fnText)) {
-            if (args[0] && graph.resolve(file, scopedInfo, ctx.eval(args[0]), 0, { remaining: 512 }).kind !== 'literal') {
+            if (args[0] && graph.resolve(file, scopedInfo, ctx.eval(args[0]), 0, { remaining: MAX_GRAPH_RESOLVE_REMAINING }).kind !== 'literal') {
               push(node.startPosition.row + 1);
             }
           } else if (/(?:^|\.)(?:page|frame)\.(?:evaluate|evaluateOnNewDocument|setContent|addScriptTag)$/.test(fnText) && args[0]) {
             if (!['arrow_function', 'function_expression'].includes(args[0].type) &&
-                graph.resolve(file, scopedInfo, ctx.eval(args[0]), 0, { remaining: 512 }).kind !== 'literal') {
+                graph.resolve(file, scopedInfo, ctx.eval(args[0]), 0, { remaining: MAX_GRAPH_RESOLVE_REMAINING }).kind !== 'literal') {
               push(node.startPosition.row + 1);
             }
           } else if (fnText === 'exec' || fnText === 'execSync' || (fromCp && /^(?:exec|execSync)$/.test(resolvedCpMethod || ''))) {
-            if (args[0] && graph.resolve(file, scopedInfo, ctx.eval(args[0]), 0, { remaining: 512 }).kind !== 'literal') {
+            if (args[0] && graph.resolve(file, scopedInfo, ctx.eval(args[0]), 0, { remaining: MAX_GRAPH_RESOLVE_REMAINING }).kind !== 'literal') {
               push(node.startPosition.row + 1);
             }
           } else if (/^(?:spawn|spawnSync|execFile|execFileSync)$/.test(resolvedCpMethod || '') ||
@@ -1006,20 +1037,20 @@ async function injectionFindings(file, source, { graph = new ModuleGraph() } = {
             if (!effectiveCp && !opts) return;
             const cmdLit = Boolean(args[0] && (
               args[0].text === 'process.execPath' ||
-              graph.resolve(file, scopedInfo, ctx.eval(args[0]), 0, { remaining: 512 }).kind === 'literal'
+              graph.resolve(file, scopedInfo, ctx.eval(args[0]), 0, { remaining: MAX_GRAPH_RESOLVE_REMAINING }).kind === 'literal'
             ));
             const shellCmd = args[0] && isShellArg(args[0], ctx.eval, graph, file, scopedInfo);
             const argListNode = args[1] && args[1] !== opts ? args[1] : null;
             const hasUnsafeArgList = argListNode && (() => {
               if (argListNode.type === 'array') {
                 const elts = argListNode.namedChildren;
-                const unsafeElt = elts.some(el => graph.resolve(file, scopedInfo, ctx.eval(el), 0, { remaining: 512 }).kind !== 'literal');
+                const unsafeElt = elts.some(el => graph.resolve(file, scopedInfo, ctx.eval(el), 0, { remaining: MAX_GRAPH_RESOLVE_REMAINING }).kind !== 'literal');
                 if (shellCmd && unsafeElt) return true;
                 if (isInterpUnsafeArgs(args[0], elts, ctx.eval, graph, file, scopedInfo, true)) return true;
                 return Boolean(opts) && unsafeElt;
               }
-              const arrVal = graph.resolve(file, scopedInfo, ctx.eval(argListNode), 0, { remaining: 512 });
-              if (arrVal.kind === 'array') return arrVal.items.some(it => graph.resolve(file, scopedInfo, it, 0, { remaining: 512 }).kind !== 'literal');
+              const arrVal = graph.resolve(file, scopedInfo, ctx.eval(argListNode), 0, { remaining: MAX_GRAPH_RESOLVE_REMAINING });
+              if (arrVal.kind === 'array') return arrVal.items.some(it => graph.resolve(file, scopedInfo, it, 0, { remaining: MAX_GRAPH_RESOLVE_REMAINING }).kind !== 'literal');
               return arrVal.kind !== 'literal';
             })();
             if ((opts && (!cmdLit || hasUnsafeArgList || args.length <= 2)) || (!cmdLit) ||
@@ -1084,7 +1115,7 @@ function hiddenCredential(node) {
  */
 async function secretFindings(file, source) {
   const lines = source.split('\n');
-  const rawLang = grammars[file.split('.').pop().toLowerCase()];
+  const rawLang = getLanguage(file);
   if (typeof rawLang !== 'string') {
     return scanSecretLines(lines, { allowUnquoted: ENV_OR_YAML_RE.test(file) });
   }
@@ -1187,7 +1218,7 @@ async function secretFindings(file, source) {
  */
 async function networkFindings(file, source) {
   if (!/(?:https?:|ws:\/\/|ftp:\/\/|HTTPConnection|ftplib\.FTP|telnetlib|ListenAndServe|verify\s*=|rejectUnauthorized|InsecureSkipVerify|cert_reqs|NODE_TLS_REJECT_UNAUTHORIZED)/i.test(source)) return [];
-  const lang = grammars[file.split('.').pop().toLowerCase()];
+  const lang = getLanguage(file);
   const ignoredSpans = [];
   const findings = [];
   if (typeof lang === 'string') {

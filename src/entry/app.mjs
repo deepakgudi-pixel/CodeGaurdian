@@ -32,11 +32,14 @@ if (process.env.GUARDIAN_NO_DOTENV !== '1' && process.env.NODE_ENV !== 'test') {
       const line = rawLine.trim();
       if (!line || line.startsWith('#')) continue;
       const eq = line.indexOf('=');
-      if (eq > 0) {
-        const k = line.slice(0, eq).trim();
-        const v = line.slice(eq + 1).trim().replace(/^['"]|['"]$/g, '');
-        if (!(k in process.env)) process.env[k] = v;
+      if (eq <= 0) continue;
+      const k = line.slice(0, eq).trim();
+      if (!k || /^[0-9]/.test(k)) continue;
+      let v = line.slice(eq + 1).trim();
+      if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) {
+        v = v.slice(1, -1);
       }
+      if (!(k in process.env)) process.env[k] = v;
     }
   }
 }
@@ -51,12 +54,36 @@ const storage =
   path.resolve(root, git('rev-parse', '--git-path', 'code-guardian').trim());
 fs.mkdirSync(storage, { recursive: true, mode: 0o700 });
 
+// Note: node:sqlite (DatabaseSync) is experimental in Node.js 22 and API may change.
 const db = new DatabaseSync(path.join(storage, 'history.sqlite'));
 db.exec(
   'PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS runs(id INTEGER PRIMARY KEY, data TEXT NOT NULL);'
 );
 
 let port = Number(process.env.PORT || 4317);
+
+/**
+ * Find an available TCP port starting from startPort.
+ * @param {number} startPort
+ * @returns {Promise<number>}
+ */
+async function findAvailablePort(startPort) {
+  return new Promise((resolve, reject) => {
+    const srv = http.createServer();
+    srv.once('error', (err) => {
+      if (err.code === 'EADDRINUSE') {
+        resolve(findAvailablePort(startPort + 1));
+      } else {
+        reject(err);
+      }
+    });
+    srv.once('listening', () => {
+      srv.close();
+      resolve(startPort);
+    });
+    srv.listen(startPort);
+  });
+}
 const policy = loadPolicy(process.env.GUARDIAN_POLICY, plugins);
 const approvalKey = crypto.randomBytes(32).toString('hex');
 const approvalToken = crypto.randomUUID();
@@ -803,8 +830,8 @@ if (ciScope) {
     db.close();
   }
 } else {
+  port = await findAvailablePort(port);
   api.listen(port, '127.0.0.1', () => {
-    port = api.address().port;
     process.send?.({ port });
     console.log(`Code Guardian  http://127.0.0.1:${port}`);
 
