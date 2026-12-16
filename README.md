@@ -1,19 +1,19 @@
-# Code Guardian
+# Sentinel
 
-**Local-first AI code review for web development — with human approval before any code changes.**
+**Local-first AI code review for web development with human approval before any code changes.**
 
-Code Guardian watches your files as you save them, catches secrets, XSS, injection, and dependency issues instantly, and can suggest AI-powered fixes — but **nothing touches your disk without your approval.**
+Sentinel watches your files as you save them, catches secrets, XSS, injection, and dependency issues instantly, and can suggest AI-powered fixes but **nothing touches your disk without your approval.**
 
-
+Sentinel
 ---
 
 ## The problem
 
-AI coding agents write code fast, but they can slip in bugs, exposed secrets, and broken patches. Traditional code review happens too late — after you push.
+AI coding agents write code fast, but they can slip in bugs, exposed secrets, and broken patches. Traditional code review happens too late after you push.
 
 ## The solution
 
-Code Guardian is a local companion that reviews code **on save**, before issues reach your repository.
+Sentinel is a local companion that reviews code **on save**, before issues reach your repository.
 
 - **Instant:** Static checks run as you save (secrets, XSS, SQL injection, path traversal, bad whitespace, and more)
 - **Optional AI:** Reviewer, Fixer, Chat, and Remediation Planner through a custom MCP server
@@ -118,7 +118,7 @@ The MCP server runs in a separate Node.js process. It gives the app tools to ins
 
 On a local 10,000-file benchmark: median full snapshot **513 ms**, idle poll **63 ms**.
 
-*Note: These suites informed development, so results cannot establish accuracy on unseen projects. Code Guardian flags issues for review — it is a dev-time companion, not a replacement for human code review.*
+*Note: These suites informed development, so results cannot establish accuracy on unseen projects. Code Guardian flags issues for review it is a dev-time companion, not a replacement for human code review.*
 
 ## How to run
 
